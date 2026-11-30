@@ -99,7 +99,7 @@ export default function CheckoutPage() {
       );
     }
 
-    if (!quote) return setOrderError('Wait for the updated order summary before placing the order.');
+    if (!quote) return alert('Wait for the updated order summary before placing the order.');
 
     if (isOnlinePayment && !paymentScreenshot) {
       return alert('Please upload your payment screenshot before placing the order.');
