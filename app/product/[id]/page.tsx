@@ -1,26 +1,49 @@
 
+import type { Metadata } from 'next';
 import { prisma } from '@/lib/prisma';
+import { absoluteUrl, productPath, serializeJsonLd } from '@/lib/seo';
 import { notFound } from 'next/navigation';
 import ProductPurchase from '@/components/ProductPurchase';
 import ProductImageGallery from '@/components/ProductImageGallery';
 import Link from 'next/link';
 import { ArrowLeft, ShieldCheck, Truck, Star } from 'lucide-react';
 
-export default async function ProductPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
+type ProductPageProps = { params: Promise<{ id: string }> };
 
-  const p = await prisma.product.findUnique({
+const getProduct = (id: string) =>
+  prisma.product.findUnique({
     where: { id },
-    include: {
-      category: true,
-      variants: true,
-    },
+    include: { category: true, variants: true },
   });
 
+export async function generateMetadata({ params }: ProductPageProps): Promise<Metadata> {
+  const { id } = await params;
+  const product = await prisma.product.findUnique({
+    where: { id },
+    select: { id: true, name: true, description: true, isArchived: true },
+  });
+  if (!product) notFound();
+
+  const url = absoluteUrl(productPath(product.id));
+  return {
+    title: product.name,
+    description: product.description,
+    alternates: { canonical: url },
+    openGraph: {
+      type: 'website',
+      url,
+      title: product.name,
+      description: product.description,
+      siteName: 'Jannat Ihram Ghar',
+      locale: 'en_PK',
+    },
+    robots: { index: !product.isArchived, follow: true },
+  };
+}
+
+export default async function ProductPage({ params }: ProductPageProps) {
+  const { id } = await params;
+  const p = await getProduct(id);
   if (!p) notFound();
 
   const reviews = await prisma.review.findMany({
@@ -74,6 +97,31 @@ export default async function ProductPage({
     <main className="min-h-screen bg-[#080808] text-[#F5F0E6]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 lg:py-12">
 
+        {!p.isArchived && (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{
+              __html: serializeJsonLd({
+                '@context': 'https://schema.org',
+                '@type': 'Product',
+                url: absoluteUrl(productPath(p.id)),
+                name: p.name,
+                description: p.description,
+                sku: p.sku,
+                category: p.category.name,
+                offers: {
+                  '@type': 'Offer',
+                  url: absoluteUrl(productPath(p.id)),
+                  priceCurrency: 'PKR',
+                  price: p.salePrice ?? p.price,
+                  availability: p.stock > 0
+                    ? 'https://schema.org/InStock'
+                    : 'https://schema.org/OutOfStock',
+                },
+              }),
+            }}
+          />
+        )}
         {/* Breadcrumb */}
         <div className="mb-8">
           <Link

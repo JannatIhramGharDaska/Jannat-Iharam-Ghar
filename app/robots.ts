@@ -1,14 +1,13 @@
 import type { MetadataRoute } from 'next';
+import { absoluteUrl } from '@/lib/seo';
 
 export default function robots(): MetadataRoute.Robots {
-  const siteUrl = 'https://courageous-cuchufli-0ede60.netlify.app';
-
   return {
     rules: {
       userAgent: '*',
       allow: '/',
-      disallow: ['/admin/', '/api/', '/cart', '/checkout', '/wishlist'],
+      disallow: ['/admin', '/api', '/cart', '/checkout', '/wishlist', '/review', '/track-order'],
     },
-    sitemap: `${siteUrl}/sitemap.xml`,
+    sitemap: absoluteUrl('/sitemap.xml'),
   };
 }

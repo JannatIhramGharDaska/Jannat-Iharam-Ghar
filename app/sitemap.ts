@@ -1,20 +1,29 @@
 import type { MetadataRoute } from 'next';
 import { prisma } from '@/lib/prisma';
+import { absoluteUrl, categoryPath, productPath } from '@/lib/seo';
 
-const BASE_URL = 'https://courageous-cuchufli-0ede60.netlify.app';
+export const dynamic = 'force-dynamic';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const products = await prisma.product.findMany({
-    where: { isArchived: false },
-    select: { id: true, updatedAt: true },
-  });
+  const [products, categories] = await Promise.all([
+    prisma.product.findMany({
+      where: { isArchived: false },
+      select: { id: true, updatedAt: true },
+    }),
+    prisma.category.findMany({ select: { name: true }, orderBy: { name: 'asc' } }),
+  ]);
 
   return [
-    { url: BASE_URL, changeFrequency: 'weekly', priority: 1 },
-    { url: `${BASE_URL}/shop`, changeFrequency: 'daily', priority: 0.9 },
-    ...products.map((product) => ({
-      url: `${BASE_URL}/product/${product.id}`,
-      lastModified: product.updatedAt,
+    { url: absoluteUrl('/'), changeFrequency: 'weekly', priority: 1 },
+    { url: absoluteUrl('/shop'), changeFrequency: 'daily', priority: 0.9 },
+    ...categories.map(({ name }) => ({
+      url: absoluteUrl(categoryPath(name)),
+      changeFrequency: 'weekly' as const,
+      priority: 0.8,
+    })),
+    ...products.map(({ id, updatedAt }) => ({
+      url: absoluteUrl(productPath(id)),
+      lastModified: updatedAt,
       changeFrequency: 'weekly' as const,
       priority: 0.8,
     })),

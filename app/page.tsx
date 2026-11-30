@@ -1,4 +1,6 @@
 import React from 'react';
+import type { Metadata } from 'next';
+import { absoluteUrl, serializeJsonLd } from '@/lib/seo';
 import Link from 'next/link';
 import { ShieldCheck, Truck, RefreshCw, Award, ArrowRight } from 'lucide-react';
 import ProductCard from '@/components/ProductCard';
@@ -6,6 +8,19 @@ import { prisma } from '@/lib/prisma';
 import { DEFAULT_SITE_DESIGN, normalizeSiteDesign } from '@/lib/site-design';
 
 export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  alternates: { canonical: absoluteUrl('/') },
+  openGraph: {
+    type: 'website',
+    url: absoluteUrl('/'),
+    siteName: 'Jannat Ihram Ghar',
+    title: 'Jannat Ihram Ghar | Ihram, Abayas & Umrah Essentials',
+    description:
+      'Discover premium Ihram, Abayas, Ittar, Prayer Mats and other Islamic essentials with Cash on Delivery across Pakistan.',
+    locale: 'en_PK',
+  },
+};
 
 export default async function HomePage() {
   const [savedDesign, savedCategories, featuredRows] = await Promise.all([
@@ -29,6 +44,17 @@ export default async function HomePage() {
 
   return (
     <main className="min-h-screen bg-[#080809] text-[#f8f4ea]">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: serializeJsonLd({
+            '@context': 'https://schema.org',
+            '@type': 'WebSite',
+            name: 'Jannat Ihram Ghar',
+            url: absoluteUrl('/'),
+          }),
+        }}
+      />
       {/* Full-width luxury shop hero */}
       <section className="relative isolate flex min-h-[460px] items-center overflow-hidden border-b border-[#b88729]/50 sm:min-h-[620px] lg:min-h-[690px]">
         <div

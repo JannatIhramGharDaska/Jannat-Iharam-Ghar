@@ -1,15 +1,33 @@
 import type { Metadata } from 'next';
 import { prisma } from '@/lib/prisma';
 import ShopClient from '@/components/ShopClient';
+import { absoluteUrl, categoryPath } from '@/lib/seo';
 
 export const dynamic = 'force-dynamic';
 
-export const metadata: Metadata = {
-  title: 'Shop Islamic Essentials, Ihram & Umrah Supplies | Jannat Ihram Ghar',
-  description:
-    'Explore Ihram, abayas and Islamic essentials at Jannat Ihram Ghar. Browse our collection of products for Hajj, Umrah and everyday use.',
-  robots: { index: true, follow: true },
-};
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<{ category?: string | string[]; search?: string | string[] }>;
+}): Promise<Metadata> {
+  const { category, search } = await searchParams;
+  const selectedCategory = typeof category === 'string'
+    ? await prisma.category.findUnique({ where: { name: category }, select: { name: true } })
+    : null;
+  const title = selectedCategory?.name ?? 'Shop Islamic Essentials, Ihram & Umrah Supplies';
+  const description = selectedCategory
+    ? `Browse ${selectedCategory.name} at Jannat Ihram Ghar. Cash on Delivery across Pakistan.`
+    : 'Explore Ihram, abayas and Islamic essentials at Jannat Ihram Ghar. Browse our collection of products for Hajj, Umrah and everyday use.';
+  const url = absoluteUrl(selectedCategory ? categoryPath(selectedCategory.name) : '/shop');
+
+  return {
+    title,
+    description,
+    alternates: { canonical: url },
+    openGraph: { type: 'website', url, title, description, siteName: 'Jannat Ihram Ghar', locale: 'en_PK' },
+    robots: { index: !search, follow: true },
+  };
+}
 
 export default async function ShopPage() {
   const [rows, ratings] = await Promise.all([
