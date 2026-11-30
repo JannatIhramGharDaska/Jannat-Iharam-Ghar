@@ -3,6 +3,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useCart } from '@/lib/cart-context';
+import { useCheckoutQuote } from '@/lib/use-checkout-quote';
+import CheckoutSummary from '@/components/CheckoutSummary';
 import { formatWhatsAppMessage } from '@/lib/whatsapp';
 import { CheckCircle2, Copy, Check, Upload, Image as ImageIcon } from 'lucide-react';
 
@@ -11,15 +13,12 @@ export default function CheckoutPage() {
     cart,
     buyNowItem,
     clearBuyNowItem,
-    deliveryFee,
     clearCart,
   } = useCart();
 
   const [isBuyNow, setIsBuyNow] = useState(false);
   const [couponInput, setCouponInput] = useState('');
-  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number; subtotal: number } | null>(null);
-  const [couponBusy, setCouponBusy] = useState(false);
-  const [couponError, setCouponError] = useState('');
+  const [couponCode, setCouponCode] = useState('');
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -29,14 +28,6 @@ export default function CheckoutPage() {
   const checkoutItems = isBuyNow
     ? (buyNowItem ? [buyNowItem] : [])
     : cart;
-
-  const checkoutSubtotal = checkoutItems.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  );
-
-  const checkoutBaseTotal =
-    checkoutSubtotal > 0 ? checkoutSubtotal + deliveryFee : 0;
 
   const [formData, setFormData] = useState({
     customerName: '',
@@ -53,30 +44,8 @@ export default function CheckoutPage() {
   const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
   const [paymentScreenshot, setPaymentScreenshot] = useState<File | null>(null);
 
-  const codCharges =
-    formData.paymentMethod === 'Cash on Delivery (COD)' ? 70 : 0;
-
-  const couponDiscount = appliedCoupon && appliedCoupon.subtotal === checkoutSubtotal ? appliedCoupon.discount : 0;
-  const orderTotal = Math.max(0, checkoutBaseTotal + codCharges - couponDiscount);
-
-  const applyCoupon = async () => {
-    setCouponBusy(true);
-    setCouponError('');
-    setAppliedCoupon(null);
-    try {
-      const response = await fetch('/api/coupons/validate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: couponInput, items: checkoutItems }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Coupon invalid.');
-      setAppliedCoupon({ code: data.code, discount: data.discount, subtotal: data.subtotal });
-    } catch (e) { setCouponError(e instanceof Error ? e.message : 'Coupon invalid.'); }
-    finally { setCouponBusy(false); }
-  };
-
-  const isOnlinePayment =
-    formData.paymentMethod !== 'Cash on Delivery (COD)';
+  const isOnlinePayment = formData.paymentMethod !== 'Cash on Delivery (COD)';
+  const { quote, error: quoteError, refresh: refreshQuote } = useCheckoutQuote(checkoutItems, couponCode, !isOnlinePayment);
 
   const handleCopyAccount = async (accountNumber: string, accountName: string) => {
     try {
@@ -130,6 +99,8 @@ export default function CheckoutPage() {
       );
     }
 
+    if (!quote) return setOrderError('Wait for the updated order summary before placing the order.');
+
     if (isOnlinePayment && !paymentScreenshot) {
       return alert('Please upload your payment screenshot before placing the order.');
     }
@@ -157,10 +128,7 @@ export default function CheckoutPage() {
         screenshotUrl = uploadResult.url;
       }
 
-      const generatedOrderNumber = `JIG-${Math.floor(100000 + Math.random() * 900000)}`;
-
       const orderPayload = {
-        orderNumber: generatedOrderNumber,
         customerName: formData.customerName,
         customerPhone: formData.customerPhone,
         deliveryAddress: formData.deliveryAddress,
@@ -168,10 +136,8 @@ export default function CheckoutPage() {
         orderNotes: formData.orderNotes,
         paymentMethod: formData.paymentMethod,
         paymentScreenshot: screenshotUrl,
-        subtotal: checkoutSubtotal,
-        deliveryFee: deliveryFee,
-        total: orderTotal,
-        couponCode: couponDiscount > 0 ? appliedCoupon?.code : null,
+        expectedTotal: quote.total,
+        couponCode: quote.couponCode,
         items: checkoutItems,
       };
 
@@ -184,6 +150,7 @@ export default function CheckoutPage() {
       const result = await response.json();
 
       if (!response.ok || !result.success) {
+        refreshQuote();
         throw new Error(result.error || 'Order could not be placed.');
       }
 
@@ -192,6 +159,7 @@ export default function CheckoutPage() {
         orderNumber: result.orderNumber,
         total: result.total,
         discount: result.discount,
+        pricingBreakdown: result.pricingBreakdown,
         items: result.items,
       };
 
@@ -268,7 +236,7 @@ export default function CheckoutPage() {
             <p><strong>Name:</strong> {completedOrder.customerName}</p>
             <p><strong>Address:</strong> {completedOrder.deliveryAddress}, {completedOrder.city}</p>
             <p><strong>Payment:</strong> {completedOrder.paymentMethod}</p>
-            <p><strong>Total Payable:</strong> PKR {completedOrder.total.toLocaleString()} /-</p>
+            {completedOrder.pricingBreakdown ? <CheckoutSummary quote={completedOrder.pricingBreakdown} /> : <p><strong>Total Payable:</strong> PKR {completedOrder.total.toLocaleString()} /-</p>}
 
             {completedOrder.paymentScreenshot && (
               <p className="text-[#E7BC5D] font-semibold">
@@ -516,7 +484,7 @@ export default function CheckoutPage() {
 
           <button
             type="submit"
-            disabled={submitting || checkoutItems.length === 0}
+            disabled={submitting || !quote}
             className="w-full bg-gradient-to-r from-[#C58A22] via-[#FFE08A] to-[#C58A22] hover:brightness-110 disabled:opacity-60 text-[#17110A] font-extrabold py-4 rounded-xl text-sm transition-all mt-4"
           >
             {submitting ? 'Uploading Screenshot & Placing Order...' : 'Place Order'}
@@ -530,52 +498,36 @@ export default function CheckoutPage() {
           </h2>
 
           <div className="space-y-3 max-h-60 overflow-y-auto">
-            {checkoutItems.map((item) => (
+            {checkoutItems.map((item, index) => (
               <div key={item.id} className="flex justify-between text-xs">
                 <div>
                   <span className="font-semibold text-[#F4E5C4]">{item.name}</span>
-                  <span className="block text-[#AFA38F]">Qty: {item.quantity}</span>
+                  <span className="block text-[#AFA38F]">{item.variant && item.variant + " · "}Qty: {item.quantity}</span>
                 </div>
                 <span className="font-bold text-[#FFD76A]">
-                  PKR {(item.price * item.quantity).toLocaleString()} /-
+                  PKR {((quote?.unitPrices[index] ?? item.price) * item.quantity).toLocaleString()} /-
                 </span>
               </div>
             ))}
           </div>
 
           <div className="border-t border-[#8C692F]/40 pt-4 space-y-2">
-            <label className="text-xs font-semibold text-[#F5D780]">Discount Coupon</label>
-            <div className="flex gap-2">
-              <input type="text" value={couponInput} onChange={e => { setCouponInput(e.target.value.toUpperCase()); setAppliedCoupon(null); }} placeholder="Enter coupon code" className="min-w-0 flex-1 bg-[#0e0e0e] border border-[#8C692F] text-white rounded-lg p-2 text-sm" />
-              <button type="button" onClick={applyCoupon} disabled={couponBusy || !couponInput.trim()} className="bg-[#D8AD50] text-black font-bold rounded-lg px-3 text-sm disabled:opacity-50">{couponBusy ? 'Checking...' : 'Apply'}</button>
+            <label htmlFor="checkout-coupon" className="text-xs font-semibold text-[#F5D780]">Discount Coupon</label>
+            <div className="flex flex-wrap gap-2">
+              <input id="checkout-coupon" type="text" value={couponInput} onChange={(event) => setCouponInput(event.target.value.toUpperCase())}
+                placeholder="Enter coupon code" className="min-w-0 flex-1 rounded-lg border border-[#8C692F] bg-[#0e0e0e] p-2 text-sm text-white" />
+              <button type="button" disabled={!couponInput.trim()} onClick={() => {
+                const code = couponInput.trim();
+                if (code === couponCode) refreshQuote();
+                else setCouponCode(code);
+              }} className="rounded-lg bg-[#D8AD50] px-3 text-sm font-bold text-black disabled:opacity-50">Apply</button>
+              {couponCode && <button type="button" onClick={() => { setCouponCode(''); setCouponInput(''); }} className="text-sm text-[#FFD76A] underline">Remove</button>}
             </div>
-            {couponError && <p className="text-red-400 text-xs">{couponError}</p>}
-            {appliedCoupon && couponDiscount > 0 && <p className="text-green-400 text-xs">{appliedCoupon.code} applied — PKR {couponDiscount.toLocaleString()} /- off!</p>}
           </div>
 
-          <div className="border-t border-[#8C692F]/40 pt-3 space-y-2 text-xs">
-            <div className="flex justify-between">
-              <span className="text-[#BEB19D]">Subtotal</span>
-              <span className="font-bold">PKR {checkoutSubtotal.toLocaleString()} /-</span>
-            </div>
-
-            <div className="flex justify-between">
-              <span className="text-[#BEB19D]">Delivery Fee</span>
-              <span className="font-bold">PKR {deliveryFee.toLocaleString()} /-</span>
-            </div>
-
-            <div className="flex justify-between">
-              <span className="text-[#BEB19D]">COD Charges</span>
-              <span className="font-bold">
-                PKR {codCharges.toLocaleString()} /-
-              </span>
-            </div>
-
-            {couponDiscount > 0 && <div className="flex justify-between text-green-400"><span>Coupon Discount</span><span>- PKR {couponDiscount.toLocaleString()} /-</span></div>}
-            <div className="flex justify-between text-sm font-bold text-[#FFD76A] border-t border-[#8C692F]/40 pt-2 mt-2">
-              <span>Grand Total</span>
-              <span>PKR {orderTotal.toLocaleString()} /-</span>
-            </div>
+          <div className="border-t border-[#8C692F]/40 pt-3">
+            <CheckoutSummary quote={quote} error={quoteError} />
+            {quoteError && <button type="button" className="mt-2 text-sm text-[#FFD76A] underline" onClick={refreshQuote}>Retry pricing</button>}
           </div>
         </div>
       </div>

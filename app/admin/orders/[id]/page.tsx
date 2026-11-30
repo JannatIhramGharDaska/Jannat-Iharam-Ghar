@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 
+import CheckoutSummary from '@/components/CheckoutSummary';
+import type { PricingSummary } from '@/lib/checkout-pricing';
+
 type Order = {
   id: string;
   orderNumber: string;
@@ -16,6 +19,7 @@ type Order = {
   paymentScreenshot: string | null;
   paymentStatus: string;
   subtotal: number;
+  pricingBreakdown?: PricingSummary | null;
   deliveryFee: number;
   discount: number;
   total: number;
@@ -147,10 +151,12 @@ export default function OrderDetailsPage() {
             <a href={order.paymentScreenshot} target="_blank" rel="noopener noreferrer" className="inline-block text-amber-400 underline">View payment screenshot</a>
           )}
           <div className="border-t border-amber-500/20 pt-3 text-sm space-y-1">
+            {order.pricingBreakdown ? <CheckoutSummary quote={order.pricingBreakdown} /> : <>
             <p>Subtotal: PKR {order.subtotal.toLocaleString()}</p>
             <p>Delivery: PKR {order.deliveryFee.toLocaleString()}</p>
             {order.discount > 0 && <p>Discount: -PKR {order.discount.toLocaleString()}</p>}
             <p className="mt-2 text-lg font-bold text-amber-300">Total: PKR {order.total.toLocaleString()}</p>
+            </>}
           </div>
         </div>
       </section>

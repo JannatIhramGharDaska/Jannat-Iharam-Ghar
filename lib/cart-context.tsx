@@ -10,6 +10,7 @@ export interface CartItem {
   price: number;
   image: string;
   variant?: string;
+  variantId?: string;
   quantity: number;
 }
 
@@ -53,12 +54,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const addToCart = (item: CartItem) => {
     setCart((prev) => {
       const existing = prev.find(
-        (i) => i.productId === item.productId && i.variant === item.variant
+        (i) => i.productId === item.productId && (i.variantId || i.variant) === (item.variantId || item.variant)
       );
 
       if (existing) {
         return prev.map((i) =>
-          i.productId === item.productId && i.variant === item.variant
+          i.productId === item.productId && (i.variantId || i.variant) === (item.variantId || item.variant)
             ? { ...i, quantity: i.quantity + item.quantity }
             : i
         );

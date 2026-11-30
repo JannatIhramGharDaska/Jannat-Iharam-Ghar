@@ -14,16 +14,16 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useCart } from '@/lib/cart-context';
+import { useCheckoutQuote } from '@/lib/use-checkout-quote';
+import CheckoutSummary from '@/components/CheckoutSummary';
 
 export default function CartPage() {
   const {
     cart,
     removeFromCart,
     updateQuantity,
-    cartSubtotal,
-    deliveryFee,
-    cartTotal,
   } = useCart();
+  const { quote, error, refresh } = useCheckoutQuote(cart);
 
   if (cart.length === 0) {
     return (
@@ -82,7 +82,7 @@ export default function CartPage() {
               </span>
             </div>
 
-            {cart.map((item) => (
+            {cart.map((item, index) => (
               <div
                 key={item.id}
                 className="rounded-2xl border border-[#795C30]/50 bg-[#151515] p-4 sm:p-5 shadow-[0_10px_30px_rgba(0,0,0,0.2)]"
@@ -114,7 +114,7 @@ export default function CartPage() {
                     )}
 
                     <p className="text-base sm:text-lg font-extrabold text-[#FFD76A] mt-3">
-                      PKR {item.price.toLocaleString()} /-
+                      PKR {(quote?.unitPrices[index] ?? item.price).toLocaleString()} /-
                     </p>
                   </div>
 
@@ -168,7 +168,7 @@ export default function CartPage() {
                     </p>
 
                     <p className="text-sm sm:text-base font-extrabold text-[#FFD76A]">
-                      PKR {(item.price * item.quantity).toLocaleString()} /-
+                      PKR {((quote?.unitPrices[index] ?? item.price) * item.quantity).toLocaleString()} /-
                     </p>
                   </div>
                 </div>
@@ -195,38 +195,8 @@ export default function CartPage() {
                 </h2>
               </div>
 
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="text-[#BFB5A5]">
-                  Subtotal
-                </span>
-
-                <span className="font-semibold text-[#F5F0E6]">
-                  PKR {cartSubtotal.toLocaleString()} /-
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="text-[#BFB5A5]">
-                  Delivery Charges
-                  <span className="block text-[11px] text-[#8F877B] mt-1">
-                    Across Pakistan
-                  </span>
-                </span>
-
-                <span className="font-semibold text-[#F5F0E6]">
-                  PKR {deliveryFee.toLocaleString()} /-
-                </span>
-              </div>
-
-              <div className="border-t border-[#B88932]/40 pt-5 flex items-center justify-between gap-3">
-                <span className="font-bold text-[#F5E5BE]">
-                  Total Amount
-                </span>
-
-                <span className="text-xl sm:text-2xl font-extrabold text-[#FFD76A]">
-                  PKR {cartTotal.toLocaleString()} /-
-                </span>
-              </div>
+              <CheckoutSummary quote={quote} error={error} />
+              {error && <button type="button" className="text-sm text-[#FFD76A] underline" onClick={refresh}>Retry pricing</button>}
 
               <p className="text-[11px] text-[#AFA79A] text-center leading-relaxed">
                 Choose Cash on Delivery, JazzCash, Easypaisa

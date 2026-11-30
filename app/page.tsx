@@ -5,6 +5,10 @@ import Link from 'next/link';
 import { ShieldCheck, Truck, RefreshCw, Award, ArrowRight } from 'lucide-react';
 import ProductCard from '@/components/ProductCard';
 import { prisma } from '@/lib/prisma';
+import SaleSection from '@/components/SaleSection';
+import { saleCatalog } from '@/lib/sale-catalog';
+import { catalogProduct } from '@/lib/storefront-product';
+import { activePromotions } from '@/lib/promotions';
 import { DEFAULT_SITE_DESIGN, normalizeSiteDesign } from '@/lib/site-design';
 
 export const dynamic = 'force-dynamic';
@@ -23,19 +27,28 @@ export const metadata: Metadata = {
 };
 
 export default async function HomePage() {
-  const [savedDesign, savedCategories, featuredRows] = await Promise.all([
+  const promotions = activePromotions(prisma);
+  const [savedDesign, savedCategories, featuredRows, sales, activeOffers] = await Promise.all([
     prisma.siteDesign.findUnique({ where: { id: 'main' }, select: { published: true } }),
     prisma.category.findMany({ orderBy: { name: 'asc' } }),
     prisma.product.findMany({
-      where: { featured: true, stock: { gt: 0 } },
-      include: { category: true },
+      where: {
+        isArchived: false, featured: true,
+        OR: [{ stock: { gt: 0 } }, { variants: { some: { active: true, stock: { gt: 0 } } } }],
+      },
+      include: { category: true, variants: { orderBy: { id: 'asc' } } },
       orderBy: { updatedAt: 'desc' },
       take: 8,
     }),
+    saleCatalog(undefined, 1, promotions),
+    promotions,
   ]);
 
   const design = normalizeSiteDesign(savedDesign?.published || DEFAULT_SITE_DESIGN);
-  const featuredProducts = featuredRows.map(p => ({ ...p, categoryName: p.category.name }));
+  const campaigns = activeOffers.filter((offer) => offer.kind === 'SALE');
+  const featuredProducts = featuredRows.map((product) => ({
+    ...product, ...catalogProduct(product, campaigns), categoryName: product.category.name,
+  })).filter((product) => product.stock > 0);
   const categories = savedCategories.map(c => ({
     title: c.name,
     slug: c.name,
@@ -176,6 +189,7 @@ export default async function HomePage() {
           </div>
         </section>
       )}
+      {sales.filter((campaign) => campaign.products.length > 0).map((campaign) => <SaleSection key={campaign.offer.id} campaign={campaign} />)}
     </main>
   );
 }

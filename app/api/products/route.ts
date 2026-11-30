@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
+import { validateProductPricing, variantInput } from '@/lib/variant-input';
 
 export async function GET(req: Request) {
   try {
@@ -17,14 +18,14 @@ export async function GET(req: Request) {
               featured: true,
               OR: [
                 { stock: { gt: 0 } },
-                { variants: { some: { stock: { gt: 0 } } } },
+                { variants: { some: { active: true, stock: { gt: 0 } } } },
               ],
             }
           : {}),
       },
       include: {
         category: true,
-        variants: true,
+        variants: admin ? true : { where: { active: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -71,50 +72,13 @@ export async function POST(req: Request) {
 
     const variants = Array.isArray(b.variants) ? b.variants : [];
 
-    if (stockMode !== 'STANDARD' && variants.length === 0) {
-      return NextResponse.json(
-        { error: 'At least one variant is required.' },
-        { status: 400 }
-      );
-    }
+    const price = Number(b.price);
+    const stock = stockMode === 'VARIANT' ? 0 : Number(b.stock || 0);
+    const salePrice = b.salePrice == null || b.salePrice === '' ? null : Number(b.salePrice);
+    validateProductPricing(price, salePrice, stock);
+    const variantData = variants.map((variant: Record<string, unknown>) => variantInput(variant, stockMode));
 
-    for (const variant of variants) {
-      if (!String(variant.name || '').trim()) {
-        return NextResponse.json(
-          { error: 'Every variant must have a name.' },
-          { status: 400 }
-        );
-      }
-
-      if (
-        !Number.isFinite(Number(variant.price)) ||
-        Number(variant.price) < 0
-      ) {
-        return NextResponse.json(
-          { error: 'Every variant must have a valid price.' },
-          { status: 400 }
-        );
-      }
-
-      if (stockMode === 'VARIANT' && Number(variant.stock) < 0) {
-        return NextResponse.json(
-          { error: 'Variant stock cannot be negative.' },
-          { status: 400 }
-        );
-      }
-
-      if (
-        stockMode === 'ML' &&
-        (!Number.isFinite(Number(variant.sizeMl)) ||
-          Number(variant.sizeMl) <= 0)
-      ) {
-        return NextResponse.json(
-          { error: 'Every ittar variant needs a valid ml size.' },
-          { status: 400 }
-        );
-      }
-    }
-
+    for (const variant of variantData) validateProductPricing(variant.price ?? price, variant.salePrice, variant.stock);
     const categoryName = String(b.category).trim();
     const slug = categoryName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
@@ -129,12 +93,9 @@ export async function POST(req: Request) {
         sku: String(b.sku).trim(),
         name: String(b.name).trim(),
         description: String(b.description || ''),
-        price: Number(b.price),
-        salePrice: b.salePrice ? Number(b.salePrice) : null,
-        stock:
-          stockMode === 'VARIANT'
-            ? 0
-            : Math.max(0, Number(b.stock || 0)),
+        price,
+        salePrice,
+        stock,
         stockMode,
         images: JSON.stringify(
           Array.isArray(b.images)
@@ -143,19 +104,7 @@ export async function POST(req: Request) {
         ),
         categoryId: category.id,
         featured: Boolean(b.featured),
-        variants: {
-          create: variants.map((variant: any) => ({
-            name: String(variant.name).trim(),
-            price: Number(variant.price),
-            stock:
-              stockMode === 'VARIANT'
-                ? Math.max(0, Number(variant.stock || 0))
-                : 0,
-            sizeMl:
-              stockMode === 'ML' ? Number(variant.sizeMl) : null,
-            images: JSON.stringify([]),
-          })),
-        },
+        variants: { create: variantData },
       },
       include: {
         variants: true,
@@ -168,7 +117,7 @@ export async function POST(req: Request) {
     console.error('Product creation error:', error);
 
     return NextResponse.json(
-      { error: 'Could not create product. Check that SKU is unique.' },
+      { error: error instanceof Error && !('code' in error) ? error.message : 'Could not create product. Check that SKU is unique.' },
       { status: 400 }
     );
   }

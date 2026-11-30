@@ -1,9 +1,10 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 
-export async function validateCoupon(rawCode: unknown, subtotal: number) {
+export async function validateCoupon(rawCode: unknown, subtotal: number, db: Prisma.TransactionClient = prisma) {
   const code = String(rawCode || '').trim().toUpperCase();
   if (!code) throw new Error('Please enter a coupon code.');
-  const coupon = await prisma.coupon.findUnique({ where: { code } });
+  const coupon = await db.coupon.findUnique({ where: { code } });
   if (!coupon || !coupon.active) throw new Error('Invalid or inactive coupon.');
   if (coupon.expiresAt && coupon.expiresAt.getTime() <= Date.now()) throw new Error('Coupon has expired.');
   if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) throw new Error('Coupon usage limit reached.');

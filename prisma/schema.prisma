@@ -50,6 +50,11 @@ model Variant {
   price     Float?
   stock     Int     @default(0)
   sizeMl    Float?
+  color     String?
+  size      String?
+  salePrice Float?
+  active    Boolean @default(true)
+  independentStock Boolean @default(false)
   images    String  @default("[]")
   productId String
   product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -76,6 +81,7 @@ model Order {
   items             OrderItem[]
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
+  pricingBreakdown Json?
   couponCode String?
   couponId   String?
   coupon     Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
@@ -90,6 +96,7 @@ model OrderItem {
   productId    String
   product      Product       @relation(fields: [productId], references: [id])
   variant      String?
+  variantId    String?
   quantity     Int
   price        Float
   review       Review?
@@ -152,4 +159,22 @@ model Coupon {
   active      Boolean   @default(true)
   createdAt   DateTime  @default(now())
   orders      Order[]
+}
+model Promotion {
+  id             String   @id @default(uuid())
+  kind           String
+  name           String
+  message        String   @default("")
+  type           String
+  value          Float
+  active         Boolean  @default(false)
+  startsAt       DateTime?
+  endsAt         DateTime?
+  productIds     String[] @default([])
+  categoryIds    String[] @default([])
+  allowCoupons   Boolean  @default(false)
+  allowOffers    Boolean  @default(false)
+  settings       Json
+
+  @@index([kind, active])
 }

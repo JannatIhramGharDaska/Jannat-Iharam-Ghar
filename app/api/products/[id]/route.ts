@@ -2,6 +2,8 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
+import type { Prisma } from '@prisma/client';
+import { validateProductPricing, variantInput } from '@/lib/variant-input';
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -19,7 +21,7 @@ export async function GET(_req: Request, { params }: RouteContext) {
       },
       include: {
         category: true,
-        variants: true,
+        variants: admin ? true : { where: { active: true } },
       },
     });
 
@@ -72,49 +74,23 @@ export async function PATCH(req: Request, { params }: RouteContext) {
       );
     }
 
-    const variants = b.variants as any[] | undefined;
+    const variants = (b.variants as Record<string, unknown>[] | undefined)?.map((variant) => ({
+      id: typeof variant.id === 'string' ? variant.id : undefined,
+      data: variantInput(variant, stockMode),
+      previousStock: typeof variant.previousStock === 'number' ? variant.previousStock : undefined,
+    }));
+    const retained = variants?.flatMap((variant) => variant.id ? [variant.id] : []);
+    if (retained && new Set(retained).size !== retained.length) throw new Error('Duplicate variant ID.');
 
-    if (variants) {
-      if (stockMode !== 'STANDARD' && variants.length === 0) {
-        return NextResponse.json(
-          { error: 'At least one variant is required.' },
-          { status: 400 }
-        );
-      }
-
-      for (const variant of variants) {
-        if (!String(variant.name || '').trim()) {
-          return NextResponse.json(
-            { error: 'Every variant must have a name.' },
-            { status: 400 }
-          );
-        }
-
-        if (
-          stockMode === 'VARIANT' &&
-          (!Number.isInteger(Number(variant.stock)) ||
-            Number(variant.stock) < 0)
-        ) {
-          return NextResponse.json(
-            { error: 'Variant stock must be a non-negative whole number.' },
-            { status: 400 }
-          );
-        }
-
-        if (
-          stockMode === 'ML' &&
-          (!Number.isFinite(Number(variant.sizeMl)) ||
-            Number(variant.sizeMl) <= 0)
-        ) {
-          return NextResponse.json(
-            { error: 'Every ittar variant needs a valid ml size.' },
-            { status: 400 }
-          );
-        }
-      }
+    const price = b.price === undefined ? current.price : Number(b.price);
+    const salePrice = b.salePrice === undefined ? current.salePrice : b.salePrice === null ? null : Number(b.salePrice);
+    const stock = b.stock === undefined ? current.stock : Number(b.stock);
+    validateProductPricing(price, salePrice, stock);
+    for (const variant of variants ?? []) {
+      validateProductPricing(variant.data.price ?? price, variant.data.salePrice, variant.data.stock);
     }
 
-    const updateData: any = {
+    const updateData: Prisma.ProductUncheckedUpdateManyInput = {
       ...(b.name !== undefined ? { name: String(b.name).trim() } : {}),
       ...(b.description !== undefined
         ? { description: String(b.description) }
@@ -133,7 +109,7 @@ export async function PATCH(req: Request, { params }: RouteContext) {
         ? { categoryId: String(b.categoryId) }
         : {}),
       ...(b.price !== undefined ? { price: Number(b.price) } : {}),
-      ...(b.stock !== undefined ? { stock: Number(b.stock) } : {}),
+      ...(b.stock !== undefined && stock !== b.previousStock ? { stock } : {}),
       ...(b.salePrice !== undefined
         ? { salePrice: b.salePrice === null ? null : Number(b.salePrice) }
         : {}),
@@ -141,50 +117,49 @@ export async function PATCH(req: Request, { params }: RouteContext) {
     };
 
     const product = await prisma.$transaction(async (tx) => {
-      if (variants !== undefined) {
-        await tx.variant.deleteMany({
-          where: { productId: id },
+      if (b.stock !== undefined && stock !== b.previousStock && typeof b.previousStock === 'number') {
+        const result = await tx.product.updateMany({
+          where: { id, stock: b.previousStock }, data: updateData,
         });
+        if (result.count !== 1) throw new Error('Product stock changed. Reload the product and try again.');
+      } else {
+        await tx.product.update({ where: { id }, data: updateData });
+      }
+      if (variants && retained) {
+        await tx.variant.updateMany({
+          where: { productId: id, id: { notIn: retained } },
+          data: { active: false },
+        });
+        for (const variant of variants) {
+          if (variant.id) {
+            const { stock, ...details } = variant.data;
+            const stockEdited = stock !== variant.previousStock;
+            const result = await tx.variant.updateMany({
+              where: { id: variant.id, productId: id, ...(stockEdited && variant.previousStock !== undefined ? { stock: variant.previousStock } : {}) },
+              data: { ...details, ...(stockEdited ? { stock } : {}) },
+            });
+            if (result.count !== 1) throw new Error('A variant changed or no longer belongs to this product. Reload and try again.');
+          } else {
+            await tx.variant.create({ data: { ...variant.data, productId: id } });
+          }
+        }
       }
 
-      const updated = await tx.product.update({
+      return tx.product.findUniqueOrThrow({
         where: { id },
-        data: {
-          ...updateData,
-          ...(variants !== undefined
-            ? {
-                variants: {
-                  create: variants.map((variant) => ({
-                    name: String(variant.name).trim(),
-                    price: null,
-                    stock:
-                      stockMode === 'VARIANT'
-                        ? Math.max(0, Number(variant.stock || 0))
-                        : 0,
-                    sizeMl:
-                      stockMode === 'ML' ? Number(variant.sizeMl) : null,
-                    images: JSON.stringify(
-                      Array.isArray(variant.images) ? variant.images : []
-                    ),
-                  })),
-                },
-              }
-            : {}),
-        },
         include: {
           variants: true,
           category: true,
         },
       });
 
-      return updated;
-    });
+    }, { isolationLevel: 'Serializable' });
 
     return NextResponse.json({ product });
   } catch (error) {
     console.error('Product update error:', error);
     return NextResponse.json(
-      { error: 'Could not update product.' },
+      { error: error instanceof Error && !('code' in error) ? error.message : 'Could not update product.' },
       { status: 400 }
     );
   }

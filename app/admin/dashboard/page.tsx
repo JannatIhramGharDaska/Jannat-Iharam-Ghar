@@ -4,6 +4,8 @@
 import WebsiteEditor from './WebsiteEditor';
 import SalesAnalytics from './SalesAnalytics';
 import CouponManager from './CouponManager';
+import VariantEditor, { variantPayload, type VariantDraft } from './VariantEditor';
+import PromotionManager from './PromotionManager';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -19,6 +21,9 @@ type Product = {
   images: string;
   categoryId: string;
   categoryName?: string;
+  stockMode: string;
+  variants: VariantDraft[];
+  isArchived: boolean;
 };
 
 type Order = {
@@ -79,7 +84,7 @@ type Review = {
   };
 };
 
-type Tab = 'analytics' | 'orders' | 'products' | 'media' | 'design' | 'reviews' | 'coupons';
+type Tab = 'analytics' | 'orders' | 'products' | 'media' | 'design' | 'reviews' | 'coupons' | 'quantity' | 'sales';
 
 export default function Dashboard() {
   const router = useRouter();
@@ -104,8 +109,7 @@ export default function Dashboard() {
     stock: '0',
     category: 'Ihram',
     description: '',
-    enableVariants: false,
-    variants: [{ name: '', price: '' }],
+    variants: [] as VariantDraft[],
   });
 
   const [categories, setCategories] = useState<
@@ -176,11 +180,7 @@ export default function Dashboard() {
       body: JSON.stringify({
         ...form,
         stockMode: 'STANDARD',
-        variants: form.enableVariants
-          ? form.variants.filter(
-              (variant) => variant.name.trim() !== '' && variant.price !== ''
-            )
-          : [],
+        variants: variantPayload(form.variants),
       }),
     });
 
@@ -198,8 +198,7 @@ export default function Dashboard() {
       stock: '0',
       category: 'Ihram',
       description: '',
-      enableVariants: false,
-      variants: [{ name: '', price: '' }],
+      variants: [],
     });
 
     await load();
@@ -400,6 +399,9 @@ export default function Dashboard() {
         description: editingProduct.description,
         price: editingProduct.price,
         stock: editingProduct.stock,
+        previousStock: products.find((product) => product.id === editingProduct.id)?.stock,
+        categoryId: editingProduct.categoryId,
+        variants: variantPayload(editingProduct.variants, products.find((product) => product.id === editingProduct.id)?.variants),
         salePrice: editingProduct.salePrice,
         featured: editingProduct.featured,
         images: editingProduct.images,
@@ -598,7 +600,7 @@ export default function Dashboard() {
       </div>
 
       <div className="flex flex-wrap gap-2 mb-5">
-        {(['analytics', 'orders', 'products', 'reviews', 'coupons', 'media', 'design'] as Tab[]).map((t) => (
+        {(['analytics', 'orders', 'products', 'reviews', 'coupons', 'quantity', 'sales', 'media', 'design'] as Tab[]).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -606,7 +608,7 @@ export default function Dashboard() {
               tab === t ? 'bg-gradient-to-r from-[#b77b1d] via-[#ffe08a] to-[#bf8b2c] text-[#17110a] font-bold' : 'bg-[#1c1c1c] text-[#e7cc8a] border border-[#72572b]'
             }`}
           >
-            {t === 'media'
+            {t === 'quantity' ? 'Quantity Discounts' : t === 'sales' ? 'Sale Management' : t === 'media'
               ? 'Image Management'
               : t === 'design'
                 ? 'Website Editor'
@@ -625,6 +627,9 @@ export default function Dashboard() {
         <>
           {tab === 'analytics' && <SalesAnalytics orders={orders} />}
           {tab === 'coupons' && <CouponManager />}
+          {(tab === 'quantity' || tab === 'sales') && (
+            <PromotionManager key={tab} kind={tab === 'quantity' ? 'QUANTITY' : 'SALE'} products={products.filter((product) => !product.isArchived)} categories={categories} />
+          )}
 
           {tab === 'orders' && (
             <div className="space-y-4">
@@ -756,101 +761,7 @@ export default function Dashboard() {
                   />
                 ))}
 
-                <label className="flex items-center gap-2 sm:col-span-2 text-sm font-medium">
-                  <input
-                    type="checkbox"
-                    checked={form.enableVariants}
-                    onChange={(e) =>
-                      setForm({ ...form, enableVariants: e.target.checked })
-                    }
-                  />
-                  Enable Variants
-                </label>
-
-                {form.enableVariants && (
-                  <div className="sm:col-span-2 border rounded-lg p-3 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-semibold">Product Variants</h3>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm({
-                            ...form,
-                            variants: [...form.variants, { name: '', price: '' }],
-                          })
-                        }
-                        className="border border-emerald-800 text-emerald-900 rounded px-3 py-1 text-sm"
-                      >
-                        + Add Variant
-                      </button>
-                    </div>
-
-                    {form.variants.map((variant, index) => (
-                      <div
-                        key={index}
-                        className="grid sm:grid-cols-2 gap-2 items-center"
-                      >
-                        <input
-                          value={variant.name}
-                          onChange={(e) =>
-                            setForm({
-                              ...form,
-                              variants: form.variants.map((item, i) =>
-                                i === index
-                                  ? { ...item, name: e.target.value }
-                                  : item
-                              ),
-                            })
-                          }
-                          placeholder={`Variant ${index + 1} name`}
-                          required={form.enableVariants}
-                          className="border rounded p-2"
-                        />
-                        <div className="flex gap-2">
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={variant.price}
-                            onChange={(e) =>
-                              setForm({
-                                ...form,
-                                variants: form.variants.map((item, i) =>
-                                  i === index
-                                    ? { ...item, price: e.target.value }
-                                    : item
-                                ),
-                              })
-                            }
-                            placeholder="Variant price (PKR)"
-                            required={form.enableVariants}
-                            className="border rounded p-2 w-full"
-                          />
-                          {form.variants.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setForm({
-                                  ...form,
-                                  variants: form.variants.filter(
-                                    (_, i) => i !== index
-                                  ),
-                                })
-                              }
-                              className="text-red-600 border border-red-200 rounded px-3"
-                              title="Remove variant"
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                    <p className="text-xs text-gray-500">
-                      Har variant ka apna naam aur price enter karein.
-                    </p>
-                  </div>
-                )}
+                <VariantEditor variants={form.variants} onChange={(variants) => setForm({ ...form, variants })} />
 
                 <button className="bg-emerald-900 text-white rounded p-3 sm:col-span-2">
                   Save Product
@@ -997,6 +908,9 @@ export default function Dashboard() {
                     />{' '}
                     Show on homepage as featured
                   </label>
+
+                  <VariantEditor variants={editingProduct.variants} stockMode={editingProduct.stockMode}
+                    onChange={(variants) => setEditingProduct({ ...editingProduct, variants })} />
 
                   <div className="flex gap-2 sm:col-span-2">
                     <button className="bg-emerald-900 text-white rounded px-4 py-2">

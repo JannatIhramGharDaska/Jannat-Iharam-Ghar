@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ShoppingBag, Zap, Minus, Plus, ChevronDown } from 'lucide-react';
 import { useCart } from '@/lib/cart-context';
+import { useProductSelection } from './ProductSelection';
 
 type Product = {
   id: string;
@@ -13,9 +14,21 @@ type Product = {
   price: number;
   salePrice: number | null;
   stock: number;
-  image: string;
+  images: string[];
+  saleBadge?: string;
+  allowsQuantityOffer?: boolean;
+  offers?: { id: string; name: string; message: string; threshold: number; allowOffers: boolean }[];
   variants?: {
+    id: string;
     name: string;
+    stock: number;
+    salePrice: number | null;
+    images: string[];
+    saleBadge?: string;
+    allowsQuantityOffer?: boolean;
+    size?: string | null;
+    sizeMl?: number | null;
+    color?: string | null;
     price: number | null;
   }[];
 };
@@ -27,24 +40,26 @@ export default function ProductPurchase({
 }) {
   const { addToCart, setBuyNowItem } = useCart();
   const router = useRouter();
+  const { setImages } = useProductSelection();
 
   const [qty, setQty] = useState(1);
   const [selectedVariant, setSelectedVariant] = useState(
-    product.variants?.[0]?.name ?? ''
+    (product.variants?.find((item) => item.stock > 0) ?? product.variants?.[0])?.id ?? ''
   );
 
   const hasVariants = (product.variants?.length ?? 0) > 0;
 
   const variant = product.variants?.find(
-    (v) => v.name === selectedVariant
+    (v) => v.id === selectedVariant
   );
 
-  const selectedPrice = variant
-    ? (variant.price ?? product.price)
-    : (product.salePrice ?? product.price);
-
-  const canPurchase =
-    product.stock > 0 && (!hasVariants || selectedVariant !== '');
+  const regularPrice = variant?.price ?? product.price;
+  const selectedPrice = (variant ? variant.salePrice : product.salePrice) ?? regularPrice;
+  const stock = variant?.stock ?? product.stock;
+  const badge = variant ? variant.saleBadge : product.saleBadge;
+  const allowsQuantityOffer = variant ? variant.allowsQuantityOffer : product.allowsQuantityOffer;
+  const images = variant?.images.length ? variant.images : product.images;
+  const canPurchase = stock >= qty && (!hasVariants || !!variant);
 
   const selectedItem = {
     id: `${product.id}-${selectedVariant || 'default'}`,
@@ -52,8 +67,9 @@ export default function ProductPurchase({
     sku: product.sku,
     name: product.name,
     price: selectedPrice,
-    image: product.image,
-    variant: selectedVariant || undefined,
+    image: images[0],
+    variant: variant?.name,
+    variantId: variant?.id,
     quantity: qty,
   };
 
@@ -80,7 +96,12 @@ export default function ProductPurchase({
             <select
               id="product-variant"
               value={selectedVariant}
-              onChange={(e) => setSelectedVariant(e.target.value)}
+              onChange={(e) => {
+                const selected = product.variants?.find((item) => item.id === e.target.value);
+                setSelectedVariant(e.target.value);
+                setQty(1);
+                setImages(selected?.images.length ? selected.images : product.images);
+              }}
               className="w-full appearance-none rounded-xl border border-[#C99A3B] bg-[#1B1B1B] text-[#FFF1C5] px-4 pr-12 py-3.5 text-sm font-medium outline-none focus:border-[#FFE08A] focus:ring-2 focus:ring-[#D4AF37]/20 transition-all cursor-pointer"
             >
               <option value="" className="bg-[#1B1B1B] text-white">
@@ -89,11 +110,11 @@ export default function ProductPurchase({
 
               {product.variants?.map((v) => (
                 <option
-                  key={v.name}
-                  value={v.name}
+                  key={v.id}
+                  value={v.id}
                   className="bg-[#1B1B1B] text-[#FFF1C5]"
                 >
-                  {v.name} — PKR {(v.price ?? product.price).toLocaleString()} /-
+                  {v.name}{v.stock <= 0 ? " (out of stock)" : ""}
                 </option>
               ))}
             </select>
@@ -101,18 +122,30 @@ export default function ProductPurchase({
             <ChevronDown className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#FFD76A]" />
           </div>
 
-          {variant && (
-            <div className="rounded-xl border border-[#9B722D]/40 bg-[#201A10] px-4 py-3">
-              <p className="text-xs text-[#C8B58D] mb-1">
-                Selected Variant Price
-              </p>
-              <p className="text-xl font-extrabold text-[#FFD76A]">
-                PKR {selectedPrice.toLocaleString()} /-
-              </p>
-            </div>
-          )}
         </div>
       )}
+
+      <div className="rounded-xl border border-[#9B722D]/40 bg-[#201A10] p-4">
+        <div key={selectedVariant} className="flex flex-wrap items-center gap-3">
+          <strong className="text-2xl text-[#FFD76A]">PKR {selectedPrice.toLocaleString()} /-</strong>
+          {selectedPrice < regularPrice && <>
+            <del className="text-[#C8B58D]">PKR {regularPrice.toLocaleString()} /-</del>
+            <span className="rounded-full border border-[#B88932] px-3 py-1 text-xs text-[#FFD76A]">{badge || 'Sale'}</span>
+          </>}
+        </div>
+        <p className="mt-2 text-sm">{stock > 0 ? 'In stock: ' + stock : 'Out of stock'}</p>
+        {variant && (variant.color || variant.size || variant.sizeMl) && (
+          <p className="mt-1 text-sm text-[#C8B58D]">{[variant.color, variant.size, variant.sizeMl ? variant.sizeMl + ' ml' : null].filter(Boolean).join(' · ')}</p>
+        )}
+      </div>
+
+      {product.offers?.filter((offer) => !badge || (allowsQuantityOffer && offer.allowOffers)).map((offer) => (
+        <div key={offer.id} className="rounded-xl border border-[#B88932]/50 bg-[#201A10] p-4">
+          <strong className="text-[#FFD76A]">{offer.name}</strong>
+          {offer.message !== offer.name && <p className="text-sm text-[#F5E4B6]">{offer.message}</p>}
+          {qty < offer.threshold && <p className="mt-1 text-xs text-[#C8B58D]">Add {offer.threshold - qty} more eligible {offer.threshold - qty === 1 ? 'item' : 'items'} to unlock this offer.</p>}
+        </div>
+      ))}
 
       {/* Quantity */}
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -138,9 +171,9 @@ export default function ProductPurchase({
           <button
             type="button"
             aria-label="Increase quantity"
-            disabled={!canPurchase || qty >= product.stock}
+            disabled={!canPurchase || qty >= stock}
             onClick={() =>
-              setQty(Math.min(product.stock, qty + 1))
+              setQty(Math.min(stock, qty + 1))
             }
             className="p-3 text-[#FFD76A] hover:bg-[#302514] disabled:opacity-30 transition-colors"
           >

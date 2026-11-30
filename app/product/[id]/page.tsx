@@ -4,7 +4,10 @@ import { prisma } from '@/lib/prisma';
 import { absoluteUrl, productPath, serializeJsonLd } from '@/lib/seo';
 import { notFound } from 'next/navigation';
 import ProductPurchase from '@/components/ProductPurchase';
-import ProductImageGallery from '@/components/ProductImageGallery';
+import { ProductSelection, SelectedProductGallery } from '@/components/ProductSelection';
+import { activePromotions, applies, offerMessage, quantitySettings } from '@/lib/promotions';
+import { readImages } from '@/lib/variant';
+import { storefrontPricing } from '@/lib/storefront-product';
 import Link from 'next/link';
 import { ArrowLeft, ShieldCheck, Truck, Star } from 'lucide-react';
 
@@ -13,7 +16,7 @@ type ProductPageProps = { params: Promise<{ id: string }> };
 const getProduct = (id: string) =>
   prisma.product.findUnique({
     where: { id },
-    include: { category: true, variants: true },
+    include: { category: true, variants: { orderBy: { id: 'asc' } } },
   });
 
 export async function generateMetadata({ params }: ProductPageProps): Promise<Metadata> {
@@ -91,7 +94,19 @@ export default async function ProductPage({ params }: ProductPageProps) {
     productImages = ['/images/placeholder.svg'];
   }
 
-  const productImage = productImages[0];
+  const promotions = p.isArchived ? [] : await activePromotions(prisma);
+  const campaigns = promotions.filter((offer) => offer.kind === 'SALE');
+  const offers = promotions.filter((offer) => offer.kind === 'QUANTITY' && applies(offer, p));
+  const productPricing = storefrontPricing(p, campaigns, undefined, p.variants.length > 0);
+  const variants = p.variants.filter((variant) => variant.active).map((variant) => ({
+    ...variant, ...storefrontPricing(p, campaigns, variant),
+    images: readImages(variant.images),
+  }));
+  const first = variants.find((variant) => variant.stock > 0) ?? variants[0];
+  const displayPrice = first
+    ? first.salePrice ?? first.price ?? p.price
+    : productPricing.salePrice ?? p.price;
+  const inStock = (first?.stock ?? productPricing.stock) > 0;
 
   return (
     <main className="min-h-screen bg-[#080808] text-[#F5F0E6]">
@@ -113,8 +128,8 @@ export default async function ProductPage({ params }: ProductPageProps) {
                   '@type': 'Offer',
                   url: absoluteUrl(productPath(p.id)),
                   priceCurrency: 'PKR',
-                  price: p.salePrice ?? p.price,
-                  availability: p.stock > 0
+                  price: displayPrice,
+                  availability: inStock
                     ? 'https://schema.org/InStock'
                     : 'https://schema.org/OutOfStock',
                 },
@@ -134,14 +149,12 @@ export default async function ProductPage({ params }: ProductPageProps) {
         </div>
 
         {/* Product Details */}
+        <ProductSelection initialImages={first?.images.length ? first.images : productImages}>
         <div className="grid md:grid-cols-2 gap-8 lg:gap-14">
 
           {/* Product Gallery */}
           <div className="rounded-2xl border border-[#B88932]/40 bg-[#141414] p-3 sm:p-5 shadow-[0_10px_40px_rgba(0,0,0,0.45)]">
-            <ProductImageGallery
-              images={productImages}
-              productName={p.name}
-            />
+            <SelectedProductGallery productName={p.name} />
           </div>
 
           {/* Product Information */}
@@ -197,59 +210,18 @@ export default async function ProductPage({ params }: ProductPageProps) {
               {p.description}
             </p>
 
-            {/* Price */}
-            <div className="rounded-xl border border-[#B88932]/30 bg-[#15120E] p-5">
-              <div className="flex flex-wrap items-center gap-3">
-                <p className="text-2xl sm:text-3xl font-extrabold text-[#FFD76A]">
-                  PKR {(p.salePrice ?? p.price).toLocaleString()} /-
-                </p>
-
-                {p.salePrice !== null && (
-                  <span className="rounded-full bg-[#7F1D1D] text-white text-[10px] font-bold px-3 py-1">
-                    SALE
-                  </span>
-                )}
+            {p.isArchived ? <p>This product is no longer available.</p> : (
+              <div className="rounded-xl border border-[#B88932]/35 bg-[#141414] p-4 sm:p-6">
+                <ProductPurchase product={{
+                  id: p.id, sku: p.sku, name: p.name, ...productPricing,
+                  images: productImages, variants,
+                  offers: offers.map((offer) => {
+                    const settings = quantitySettings(offer);
+                    return { id: offer.id, name: offer.name, message: offerMessage(offer), threshold: settings.minimum + settings.reward, allowOffers: offer.allowOffers };
+                  }),
+                }} />
               </div>
-
-              {p.salePrice !== null && (
-                <p className="text-sm text-[#999999] line-through mt-2">
-                  PKR {p.price.toLocaleString()} /-
-                </p>
-              )}
-            </div>
-
-            {/* Stock */}
-            <div>
-              {p.stock > 0 ? (
-                <span className="inline-flex items-center gap-2 rounded-full border border-[#377B54]/50 bg-[#10251A] text-[#8DE0A8] px-4 py-2 text-xs font-semibold">
-                  <span className="w-2 h-2 rounded-full bg-[#6CD990]" />
-                  In Stock: {p.stock}
-                </span>
-              ) : (
-                <span className="inline-flex items-center rounded-full border border-[#A53C3C]/50 bg-[#301414] text-[#FFAAAA] px-4 py-2 text-xs font-semibold">
-                  Out of Stock
-                </span>
-              )}
-            </div>
-
-            {/* Existing Purchase System */}
-            <div className="rounded-xl border border-[#B88932]/35 bg-[#141414] p-4 sm:p-6">
-              <ProductPurchase
-                product={{
-                  id: p.id,
-                  sku: p.sku,
-                  name: p.name,
-                  price: p.price,
-                  salePrice: p.salePrice,
-                  stock: p.stock,
-                  image: productImage,
-                  variants: p.variants.map((variant) => ({
-                    name: variant.name,
-                    price: variant.price,
-                  })),
-                }}
-              />
-            </div>
+            )}
 
             {/* Trust Features */}
             <div className="grid grid-cols-2 gap-3">
@@ -269,6 +241,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
             </div>
           </section>
         </div>
+        </ProductSelection>
 
         {/* Customer Reviews */}
         <section

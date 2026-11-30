@@ -12,6 +12,7 @@ export interface ProductProps {
   name: string;
   price: number;
   salePrice?: number | null;
+  saleBadge?: string;
   images: string;
   categoryName?: string;
   stock: number;
@@ -66,8 +67,8 @@ export default function ProductCard({
             />
 
             {hasSale && (
-              <span className="absolute top-2 left-2 bg-[#b91c1c] text-white text-[10px] font-bold px-2 py-1 rounded">
-                SALE
+              <span className="absolute top-2 left-2 bg-[#201A10] border border-[#B88932] text-[#FFD76A] text-[10px] font-bold px-2 py-1 rounded">
+                {product.saleBadge || 'Sale'}
               </span>
             )}
 

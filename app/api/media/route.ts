@@ -60,6 +60,7 @@ function validSlot(slot: string) {
     slot === 'site-logo' ||
     slot === 'hero-banner' ||
     PRODUCT_SLOT.test(slot) ||
+    /^(sale-banner|variant-image):[a-z0-9-]{1,80}$/.test(slot) ||
     /^category-image:[a-z0-9-]{1,100}$/.test(slot)
   );
 }

@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { prisma } from '@/lib/prisma';
+import { activePromotions } from '@/lib/promotions';
+import { catalogProduct } from '@/lib/storefront-product';
 import ShopClient from '@/components/ShopClient';
 import { absoluteUrl, categoryPath } from '@/lib/seo';
 
@@ -30,10 +32,10 @@ export async function generateMetadata({
 }
 
 export default async function ShopPage() {
-  const [rows, ratings] = await Promise.all([
+  const [rows, ratings, promotions] = await Promise.all([
     prisma.product.findMany({
       where: { isArchived: false },
-      include: { category: true },
+      include: { category: true, variants: { orderBy: { id: 'asc' } } },
       orderBy: { createdAt: 'desc' },
     }),
     prisma.review.groupBy({
@@ -42,6 +44,7 @@ export default async function ShopPage() {
       _avg: { rating: true },
       _count: { rating: true },
     }),
+    activePromotions(prisma),
   ]);
 
   const ratingMap = new Map(
@@ -54,14 +57,12 @@ export default async function ShopPage() {
     ])
   );
 
+  const campaigns = promotions.filter((offer) => offer.kind === "SALE");
   const products = rows.map((p) => ({
     id: p.id,
     sku: p.sku,
     name: p.name,
-    price: p.price,
-    salePrice: p.salePrice,
-    stock: p.stock,
-    images: p.images,
+    ...catalogProduct(p, campaigns),
     categoryName: p.category.name,
     averageRating: ratingMap.get(p.id)?.averageRating ?? 0,
     reviewCount: ratingMap.get(p.id)?.reviewCount ?? 0,
