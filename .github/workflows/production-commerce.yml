@@ -1,0 +1,93 @@
+name: Production commerce database release
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_migration:
+        description: Request a separately reviewed migration after backup and restore
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-commerce-database
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production-backup
+    outputs:
+      receipt: ${{ steps.backup.outputs.receipt }}
+      archive_sha256: ${{ steps.backup.outputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: bash ops/install-release-clients.sh
+      - name: Verify production, create encrypted backup, and rehearse restore
+        id: backup
+        env:
+          PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          RESTORE_DATABASE_URL: ${{ secrets.RESTORE_DATABASE_URL }}
+          PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_NAME: ${{ vars.PRODUCTION_DB_NAME }}
+          RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+        run: python3 ops/commerce-release-ci.py backup
+      - name: Retain encrypted archive only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: commerce-encrypted-backup-${{ github.run_id }}
+          path: ${{ runner.temp }}/commerce-encrypted/commerce.dump.age
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  migrate:
+    needs: backup
+    if: inputs.request_migration && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production-migration
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require a recorded migration approval for this run
+        env:
+          REVIEW_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error \
+            --header "Authorization: Bearer $REVIEW_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e \
+              'any(.[]; .state == "approved" and any(.environments[]; .name == "production-migration"))' >/dev/null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: commerce-encrypted-backup-${{ github.run_id }}
+          path: ${{ runner.temp }}/commerce-encrypted
+      - run: bash ops/install-release-clients.sh
+      - name: Install locked Prisma dependencies without lifecycle scripts
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/prisma/build/index.js version
+      - name: Verify backup receipt and apply the approved migration
+        env:
+          PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_NAME: ${{ vars.PRODUCTION_DB_NAME }}
+          VERIFIED_RECEIPT: ${{ needs.backup.outputs.receipt }}
+          VERIFIED_ARCHIVE_SHA256: ${{ needs.backup.outputs.archive_sha256 }}
+        run: python3 ops/commerce-release-ci.py migrate
