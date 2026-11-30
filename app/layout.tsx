@@ -16,6 +16,12 @@ export const metadata: Metadata = {
   description:
     'Shop Ihram towel sets, Abayas, non-alcoholic Ittar, Sidr Honey, Sunnah Talbeena and Prayer Mats at Jannat Ihram Ghar. Cash on Delivery across Pakistan.',
   applicationName: 'Jannat Ihram Ghar',
+  icons: {
+    icon: [
+      { url: '/favicon.ico', type: 'image/x-icon' },
+      { url: '/favicon-96x96.png', type: 'image/png', sizes: '96x96' },
+    ],
+  },
   keywords: [
     'Jannat Ihram Ghar',
     'Ihram Pakistan',

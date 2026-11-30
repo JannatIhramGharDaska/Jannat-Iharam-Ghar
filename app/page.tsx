@@ -51,6 +51,7 @@ export default async function HomePage() {
             '@context': 'https://schema.org',
             '@type': 'WebSite',
             name: 'Jannat Ihram Ghar',
+            alternateName: 'JIG',
             url: absoluteUrl('/'),
           }),
         }}

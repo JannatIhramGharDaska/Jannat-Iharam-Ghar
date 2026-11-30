@@ -1,0 +1,5 @@
+[[redirects]]
+  from = "https://courageous-cuchufli-0ede60.netlify.app/*"
+  to = "https://jannatihramghar.com/:splat"
+  status = 301
+  force = true
