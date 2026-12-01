@@ -138,6 +138,37 @@ jobs:
                   require(production.writes() == writes, "Production write counters changed.")
                   require(production.fingerprint() == fingerprint, "Production fingerprint changed.")
 
+              def other_writers():
+                  count = production.sql("""
+                      WITH logins AS (
+                        SELECT oid, rolname FROM pg_roles
+                        WHERE rolcanlogin AND NOT rolsuper
+                          AND rolname NOT IN (current_user, 'neon_service')
+                          AND has_database_privilege(oid, current_database(), 'CONNECT')
+                      ), effective AS (
+                        SELECT logins.rolname, roles.oid, roles.rolcreaterole
+                        FROM logins CROSS JOIN pg_roles AS roles
+                        WHERE roles.oid = logins.oid OR pg_has_role(logins.oid, roles.oid, 'SET')
+                      )
+                      SELECT count(DISTINCT effective.rolname)
+                      FROM effective
+                      WHERE effective.rolcreaterole
+                         OR pg_has_role(effective.oid, current_user, 'USAGE')
+                         OR has_schema_privilege(effective.oid, 'public', 'CREATE')
+                         OR EXISTS (
+                           SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','f')
+                             AND (has_table_privilege(effective.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+                                  OR has_any_column_privilege(effective.oid, c.oid, 'INSERT,UPDATE'))
+                         )
+                         OR EXISTS (
+                           SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                           WHERE n.nspname = 'public' AND p.prosecdef
+                             AND has_function_privilege(effective.oid, p.oid, 'EXECUTE')
+                         );
+                  """, "Other enabled writer role inventory")
+                  require(count == "0", f"Other enabled logins with a possible write path: {count}.")
+
               def recovery_target():
                   recovery = Database("RESTORE_DATABASE_URL", recovery_host, release["RESTORE_DATABASE"])
                   recovery.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
@@ -151,6 +182,7 @@ jobs:
               check("Production migration history", history)
               if os.environ["MIGRATION_HISTORY_ONLY"] != "true":
                   check("Production session drain and sampled write checks", quiescence)
+                  check("Other enabled production writer role inventory", other_writers)
                   check("Separate recovery database identity and empty public schema", recovery_target)
               if failures:
                   sys.exit(1)
