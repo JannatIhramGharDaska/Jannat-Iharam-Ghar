@@ -80,7 +80,32 @@ jobs:
               require(production.role == "neondb_owner", "Unexpected production operator role.")
               production.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
 
-              production.check_identity()
+              try:
+                  production.check_identity()
+              except release["ReleaseError"]:
+                  # libpq diagnostics may contain sensitive details. Emit only a fixed category.
+                  probe = subprocess.run(
+                      [str(release["CLIENTS"] / "psql"), "-X", "-w", "-qAt",
+                       "-c", "SELECT current_user, current_database(), current_schema();"],
+                      env=production.env, capture_output=True, timeout=30,
+                  )
+                  diagnostic = probe.stderr.lower()
+                  if b"password authentication failed" in diagnostic or b"28p01" in diagnostic:
+                      print("Production connection diagnosis: password authentication failed.",
+                            file=sys.stderr, flush=True)
+                  elif b"timeout" in diagnostic or b"could not connect" in diagnostic:
+                      print("Production connection diagnosis: network connection failed or timed out.",
+                            file=sys.stderr, flush=True)
+                  elif b"certificate" in diagnostic or b"ssl" in diagnostic:
+                      print("Production connection diagnosis: TLS or certificate verification failed.",
+                            file=sys.stderr, flush=True)
+                  elif probe.returncode == 0:
+                      print("Production connection diagnosis: login reachable on the diagnostic attempt.",
+                            file=sys.stderr, flush=True)
+                  else:
+                      print("Production connection diagnosis: other PostgreSQL connection failure.",
+                            file=sys.stderr, flush=True)
+                  raise
               print("Production direct login and PostgreSQL identity verified.", flush=True)
 
               if os.environ["SCHEMA_ONLY"] == "true":
