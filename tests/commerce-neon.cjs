@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 const migrationName = '20261130000000_variants_and_promotions';
+const recoveredCouponMigration = '20261112115850_add_coupon';
 const expectedDatabase = 'commerce_migration_test';
 
 function verifyTarget() {
@@ -64,8 +65,14 @@ async function run() {
   fs.mkdirSync(migrations);
   fs.copyFileSync(projectSchema, stagedSchema);
   for (const item of fs.readdirSync(migrationRoot)) {
-    if (item !== migrationName) fs.cpSync(path.join(migrationRoot, item), path.join(migrations, item), { recursive: true });
+    if (item !== migrationName && item !== recoveredCouponMigration) {
+      fs.cpSync(path.join(migrationRoot, item), path.join(migrations, item), { recursive: true });
+    }
   }
+  prismaCli(['migrate', 'deploy', '--schema', stagedSchema], fixtureEnv);
+  prismaCli(['db', 'execute', '--schema', stagedSchema, '--file',
+    path.join(root, 'ops/replay-coupon-on-empty-schema.sql')], fixtureEnv);
+  fs.cpSync(path.join(migrationRoot, recoveredCouponMigration), path.join(migrations, recoveredCouponMigration), { recursive: true });
   prismaCli(['migrate', 'deploy', '--schema', stagedSchema], fixtureEnv);
   await runFixtures(fixtureUrl.href, fixtureSchema, async () => {
     fs.cpSync(path.join(migrationRoot, migrationName), path.join(migrations, migrationName), { recursive: true });

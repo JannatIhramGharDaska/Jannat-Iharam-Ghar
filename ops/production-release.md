@@ -2,6 +2,8 @@
 
 Production steps require explicit approval. Use a clean checkout of the exact release SHA. Record the current Netlify deploy ID and SHA, the release SHA, the production Neon project, branch, direct host and database, and the rollback owner.
 
+The two historical coupon migrations create the same objects. Production already records both as completed and must keep both original SQL files and ledger entries. On a disposable loopback PostgreSQL server, set `COMMERCE_LOCAL_ADMIN_URL` to a connection URL for its `postgres` database and run `node ops/init-local-commerce-db.cjs`. Set `COMMERCE_PSQL` if `psql` is outside PATH. The script creates a uniquely named database, executes both historical files in order, and checks every ledger checksum and the final Prisma schema. Use the resulting database only after verification succeeds.
+
 ## Stage and quiesce
 
 1. Confirm the pending Git diff contains only release files and Netlify's effective build command is `npm run build`. The new build generates Prisma Client and compiles Next.js. Lock Netlify auto-publishing before the approved push. Wait for the exact release deploy to reach Ready and keep it unpublished. Confirm the build log contains no migration or seed command. [Netlify locked deploys](https://docs.netlify.com/deploy/manage-deploys/manage-deploys-overview/#locked-deploys)
