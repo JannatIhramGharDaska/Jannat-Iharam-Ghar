@@ -15,6 +15,10 @@ on:
         description: Verify the applied commerce migration and guard without writes
         type: boolean
         default: false
+      runtime_permissions_only:
+        description: Verify effective commerce application database privileges without writes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +46,7 @@ jobs:
           MIGRATION_HISTORY_ONLY: ${{ inputs.migration_history_only }}
           SCHEMA_ONLY: ${{ inputs.schema_only }}
           POST_MIGRATION_ONLY: ${{ inputs.post_migration_only }}
+          RUNTIME_PERMISSIONS_ONLY: ${{ inputs.runtime_permissions_only }}
           PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
           RESTORE_DATABASE_URL: ${{ secrets.RESTORE_DATABASE_URL }}
           PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
@@ -124,6 +129,40 @@ jobs:
                             file=sys.stderr, flush=True)
                   raise
               print("Production direct login and PostgreSQL identity verified.", flush=True)
+
+              if os.environ["RUNTIME_PERMISSIONS_ONLY"] == "true":
+                  require(production.sql("""
+                      SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
+                        AND has_schema_privilege(current_user, 'public', 'USAGE');
+                  """, "Runtime database and schema privileges") == "t",
+                          "Runtime role cannot connect to the database or use public.")
+                  rows = json.loads(production.sql("""
+                      WITH required(relation, operations) AS (
+                        VALUES ('Admin', 'SELECT'), ('Category', 'SELECT INSERT UPDATE DELETE'),
+                               ('Product', 'SELECT INSERT UPDATE DELETE'), ('Variant', 'SELECT INSERT UPDATE'),
+                               ('Order', 'SELECT INSERT UPDATE'), ('OrderItem', 'SELECT INSERT'),
+                               ('Review', 'SELECT INSERT UPDATE'), ('ReviewInvite', 'SELECT INSERT UPDATE'),
+                               ('MediaAsset', 'SELECT INSERT UPDATE DELETE'), ('SiteDesign', 'SELECT INSERT UPDATE'),
+                               ('Coupon', 'SELECT INSERT UPDATE'), ('Promotion', 'SELECT INSERT UPDATE')
+                      )
+                      SELECT coalesce(json_agg(json_build_array(relation, operation)
+                        ORDER BY relation, operation), '[]'::json)
+                      FROM required CROSS JOIN LATERAL
+                        unnest(string_to_array(operations, ' ')) AS op(operation)
+                      WHERE has_table_privilege(current_user, to_regclass(format('public.%I', relation)),
+                        operation) IS NOT TRUE;
+                  """, "Runtime commerce table privileges"))
+                  require(not rows, "Missing runtime table privileges: " +
+                          ", ".join(f"{relation} {operation}" for relation, operation in rows))
+                  owner = production.sql("""
+                      SELECT pg_get_userbyid(datdba) = current_user
+                      FROM pg_database WHERE datname=current_database();
+                  """, "Production database owner check")
+                  print("Application role neondb_owner has required privileges on all 12 commerce tables.",
+                        flush=True)
+                  print(f"Application role owns the production database: {'yes' if owner == 't' else 'no'}.",
+                        flush=True)
+                  sys.exit(0)
 
               if os.environ["POST_MIGRATION_ONLY"] == "true":
                   require(os.environ["SCHEMA_ONLY"] != "true", "Select one schema verification mode.")
