@@ -117,7 +117,7 @@ async function runFixtures(fixtureUrl, fixtureSchema, baselineMigrations, applyU
       assert.equal(identity.schema, fixtureSchema, 'Runtime schema mismatch.');
       assert.deepEqual(identity.schemas, [fixtureSchema], 'Unexpected search_path fallback.');
       return work(tx);
-    });
+    }, { timeout: 60_000 });
   }
   async function snapshot(tx){
    const rows=await Promise.all(tables.map((table,i)=>tx.$queryRawUnsafe('SELECT '+fields[i]+' FROM "'+table+'" ORDER BY id')));
