@@ -2,6 +2,11 @@ name: Production commerce read-only preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      migration_history_only:
+        description: Inspect only production migration history
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +28,7 @@ jobs:
       - run: bash ops/install-release-clients.sh
       - name: Verify the production login and recovery target
         env:
+          MIGRATION_HISTORY_ONLY: ${{ inputs.migration_history_only }}
           PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
           RESTORE_DATABASE_URL: ${{ secrets.RESTORE_DATABASE_URL }}
           PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
@@ -32,6 +38,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           import runpy
           import sys
           import time
@@ -61,9 +68,7 @@ jobs:
               require(production_name == "neondb", "Unexpected production database name.")
               production = Database("PRODUCTION_DATABASE_URL", production_host, production_name)
               require(production.role == "neondb_owner", "Unexpected production operator role.")
-              recovery = Database("RESTORE_DATABASE_URL", recovery_host, release["RESTORE_DATABASE"])
-              for database in (production, recovery):
-                  database.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+              production.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
 
               production.check_identity()
               print("Production direct login and PostgreSQL identity verified.", flush=True)
@@ -74,19 +79,25 @@ jobs:
                   except release["ReleaseError"]:
                       applied, incomplete = json.loads(production.sql(
                           """SELECT json_build_array(
-                              coalesce(array_agg(migration_name) FILTER (WHERE finished_at IS NOT NULL),
-                                  ARRAY[]::text[]),
+                              coalesce(json_agg(json_build_array(migration_name, checksum))
+                                  FILTER (WHERE finished_at IS NOT NULL), '[]'::json),
                               count(*) FILTER (WHERE finished_at IS NULL))
                           FROM public."_prisma_migrations" WHERE rolled_back_at IS NULL;""",
                           "Migration history summary",
                       ))
                       known = {path.name for path in Path("prisma/migrations").iterdir() if path.is_dir()}
                       target = release["MIGRATION"]
-                      missing = sorted(known - {target} - set(applied))
+                      names = {name for name, _ in applied}
+                      missing = sorted(known - {target} - names)
                       print(f"Expected prior migrations missing: {', '.join(missing) or 'none'}", flush=True)
-                      print(f"Release migration already applied: {target in applied}", flush=True)
-                      print(f"Applied migrations unknown to this checkout: {sum(name not in known for name in applied)}",
-                            flush=True)
+                      print(f"Release migration already applied: {target in names}", flush=True)
+                      unknown = [(name, checksum) for name, checksum in applied if name not in known]
+                      print(f"Applied migrations unknown to this checkout: {len(unknown)}", flush=True)
+                      for name, checksum in unknown:
+                          require(re.fullmatch(r"[A-Za-z0-9_-]{1,200}", name or "") and
+                                  re.fullmatch(r"[0-9a-f]{64}", checksum or ""),
+                                  "Unknown migration metadata has an unexpected format.")
+                          print(f"Unknown completed migration: {name} sha256={checksum}", flush=True)
                       print(f"Unfinished migration records: {incomplete}", flush=True)
                       raise
 
@@ -100,6 +111,8 @@ jobs:
                   require(production.fingerprint() == fingerprint, "Production fingerprint changed.")
 
               def recovery_target():
+                  recovery = Database("RESTORE_DATABASE_URL", recovery_host, release["RESTORE_DATABASE"])
+                  recovery.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
                   recovery.check_identity(allow_newer=True)
                   require(recovery.sql(
                       "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -108,8 +121,9 @@ jobs:
                   ) == "0", "Recovery target is not empty.")
 
               check("Production migration history", history)
-              check("Production session drain and sampled write checks", quiescence)
-              check("Separate recovery database identity and empty public schema", recovery_target)
+              if os.environ["MIGRATION_HISTORY_ONLY"] != "true":
+                  check("Production session drain and sampled write checks", quiescence)
+                  check("Separate recovery database identity and empty public schema", recovery_target)
               if failures:
                   sys.exit(1)
           except release["ReleaseError"] as error:
