@@ -174,7 +174,7 @@ class Database:
         }
         env.update(DATABASE_URL=self.prisma_url, DIRECT_URL=self.prisma_url)
         return command(
-            ["node", "node_modules/prisma/build/index.js", *args, "--schema", "prisma/schema.prisma"],
+            ["node", "node_modules/prisma/build/index.js", *args],
             label, env=env,
         )
 
@@ -319,9 +319,10 @@ def migrate(production):
                AND tgname IN ('block_variant_delete_during_rollout','block_variant_truncate_during_rollout')
                AND tgenabled IN ('O','A');""", "Variant guard verification",
         ) == "2", "Both variant guards must be enabled.")
-        production.prisma(["migrate", "deploy"], "Prisma migration")
-        production.check_history(upgraded=True)
         schema = "prisma/schema.prisma"
+        production.prisma(["migrate", "deploy", "--schema", schema], "Prisma migration")
+        production.check_history(upgraded=True)
+        print("Prisma migration and upgraded history verified. Checking the live schema.", flush=True)
         production.prisma(
             ["migrate", "diff", "--from-schema-datasource", schema, "--to-schema-datamodel", schema, "--exit-code"],
             "Prisma schema verification",
