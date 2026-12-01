@@ -30,14 +30,28 @@ jobs:
           RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
         run: |
           python3 - <<'PY'
+          import json
           import os
           import runpy
           import sys
           import time
+          from pathlib import Path
 
           release = runpy.run_path("ops/commerce-release-ci.py")
           Database = release["Database"]
           require = release["require"]
+          failures = []
+
+          def check(label, verify):
+              try:
+                  verify()
+                  print(f"{label} passed.", flush=True)
+              except release["ReleaseError"] as error:
+                  failures.append(label)
+                  print(f"{label} failed: {error}", file=sys.stderr, flush=True)
+              except Exception:
+                  failures.append(label)
+                  print(f"{label} failed with an unexpected error.", file=sys.stderr, flush=True)
 
           try:
               production_host = os.environ["PRODUCTION_DB_HOST"]
@@ -53,23 +67,51 @@ jobs:
 
               production.check_identity()
               print("Production direct login and PostgreSQL identity verified.", flush=True)
-              production.check_history()
-              production.check_quiet()
-              writes = production.writes()
-              fingerprint = production.fingerprint()
-              time.sleep(5)
-              production.check_quiet()
-              require(production.writes() == writes, "Production write counters changed.")
-              require(production.fingerprint() == fingerprint, "Production fingerprint changed.")
-              print("Production migration history and sampled quiescence verified.", flush=True)
 
-              recovery.check_identity(allow_newer=True)
-              require(recovery.sql(
-                  "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-                  "WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m','f');",
-                  "Recovery emptiness check",
-              ) == "0", "Recovery target is not empty.")
-              print("Separate recovery database identity and empty public schema verified.", flush=True)
+              def history():
+                  try:
+                      production.check_history()
+                  except release["ReleaseError"]:
+                      applied, incomplete = json.loads(production.sql(
+                          """SELECT json_build_array(
+                              coalesce(array_agg(migration_name) FILTER (WHERE finished_at IS NOT NULL),
+                                  ARRAY[]::text[]),
+                              count(*) FILTER (WHERE finished_at IS NULL))
+                          FROM public."_prisma_migrations" WHERE rolled_back_at IS NULL;""",
+                          "Migration history summary",
+                      ))
+                      known = {path.name for path in Path("prisma/migrations").iterdir() if path.is_dir()}
+                      target = release["MIGRATION"]
+                      missing = sorted(known - {target} - set(applied))
+                      print(f"Expected prior migrations missing: {', '.join(missing) or 'none'}", flush=True)
+                      print(f"Release migration already applied: {target in applied}", flush=True)
+                      print(f"Applied migrations unknown to this checkout: {sum(name not in known for name in applied)}",
+                            flush=True)
+                      print(f"Unfinished migration records: {incomplete}", flush=True)
+                      raise
+
+              def quiescence():
+                  production.check_quiet()
+                  writes = production.writes()
+                  fingerprint = production.fingerprint()
+                  time.sleep(5)
+                  production.check_quiet()
+                  require(production.writes() == writes, "Production write counters changed.")
+                  require(production.fingerprint() == fingerprint, "Production fingerprint changed.")
+
+              def recovery_target():
+                  recovery.check_identity(allow_newer=True)
+                  require(recovery.sql(
+                      "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                      "WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m','f');",
+                      "Recovery emptiness check",
+                  ) == "0", "Recovery target is not empty.")
+
+              check("Production migration history", history)
+              check("Production session drain and sampled write checks", quiescence)
+              check("Separate recovery database identity and empty public schema", recovery_target)
+              if failures:
+                  sys.exit(1)
           except release["ReleaseError"] as error:
               print(error, file=sys.stderr)
               sys.exit(1)
