@@ -1,0 +1,66 @@
+name: Isolated Neon commerce integration
+
+on:
+  push:
+    branches:
+      - commerce-neon-integration
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commerce-neon-integration
+  cancel-in-progress: false
+
+jobs:
+  integration:
+    if: github.ref == 'refs/heads/commerce-neon-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: commerce-integration-test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/prisma/build/index.js generate
+      - name: Run isolated Neon integration fixtures
+        env:
+          COMMERCE_TEST_DATABASE_URL: ${{ secrets.COMMERCE_TEST_DATABASE_URL }}
+          PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
+          RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
+        run: |
+          node <<'JS'
+          const { spawnSync } = require('node:child_process');
+          const { COMMERCE_TEST_DATABASE_URL, PRODUCTION_DB_HOST, RESTORE_DB_HOST } = process.env;
+          let url;
+          try {
+            url = new URL(COMMERCE_TEST_DATABASE_URL);
+          } catch {
+            console.error('Isolated Neon test URL missing or invalid.');
+            process.exit(1);
+          }
+          if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+              !/^ep-[a-z0-9-]+\.[a-z0-9.-]+\.neon\.tech$/.test(url.hostname) ||
+              ![PRODUCTION_DB_HOST, RESTORE_DB_HOST].every(Boolean) ||
+              [PRODUCTION_DB_HOST, RESTORE_DB_HOST].includes(url.hostname) ||
+              url.hostname.includes('-pooler.') ||
+              !['', '5432'].includes(url.port) ||
+              url.pathname !== '/commerce_migration_test' || !url.username || !url.password) {
+            console.error('Connection is not an allowed isolated Neon test database.');
+            process.exit(1);
+          }
+          const mask = (value) => console.log('::add-mask::' +
+            value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A'));
+          mask(url.password);
+          mask(decodeURIComponent(url.password));
+          url.search = 'sslmode=require&sslaccept=strict&connect_timeout=10';
+          url.hash = '';
+          const result = spawnSync(process.execPath, [
+            'tests/commerce-neon.cjs', url.hostname, '--fixture-only',
+          ], {
+            env: { ...process.env, DATABASE_URL: url.href, DIRECT_URL: url.href },
+            stdio: 'inherit',
+          });
+          process.exit(result.status ?? 1);
+          JS
