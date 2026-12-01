@@ -74,7 +74,9 @@ async function run() {
     path.join(root, 'ops/replay-coupon-on-empty-schema.sql')], fixtureEnv);
   fs.cpSync(path.join(migrationRoot, recoveredCouponMigration), path.join(migrations, recoveredCouponMigration), { recursive: true });
   prismaCli(['migrate', 'deploy', '--schema', stagedSchema], fixtureEnv);
-  await runFixtures(fixtureUrl.href, fixtureSchema, async () => {
+  const baselineMigrations = fs.readdirSync(migrations, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  await runFixtures(fixtureUrl.href, fixtureSchema, baselineMigrations, async () => {
     fs.cpSync(path.join(migrationRoot, migrationName), path.join(migrations, migrationName), { recursive: true });
     prismaCli(['migrate', 'deploy', '--schema', stagedSchema], fixtureEnv);
     prismaCli(['migrate', 'diff', '--from-schema-datasource', stagedSchema, '--to-schema-datamodel', stagedSchema, '--exit-code'], fixtureEnv);
@@ -82,7 +84,7 @@ async function run() {
   console.log('PASS completed all Neon commerce integration checks');
 }
 
-async function runFixtures(fixtureUrl, fixtureSchema, applyUpgrade) {
+async function runFixtures(fixtureUrl, fixtureSchema, baselineMigrations, applyUpgrade) {
   require(path.join(root,'node_modules/ts-node')).register({transpileOnly:true, compilerOptions:{module:'CommonJS',moduleResolution:'Node'}});
   const Module=require('node:module');
   const resolve=Module._resolveFilename;
@@ -119,11 +121,13 @@ async function runFixtures(fixtureUrl, fixtureSchema, applyUpgrade) {
    return JSON.stringify(rows);
   }
   async function seed(tx){
-   const [{ applied }] = await tx.$queryRaw`
-     SELECT count(*)::int AS applied FROM "_prisma_migrations"
+   const applied = await tx.$queryRaw`
+     SELECT migration_name FROM "_prisma_migrations"
      WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
+     ORDER BY migration_name
    `;
-   assert.equal(applied, 9, 'Fixture schema must contain exactly the nine baseline migrations.');
+   assert.deepEqual(applied.map((row) => row.migration_name), baselineMigrations,
+     'Fixture schema must contain exactly the staged baseline migrations.');
    for(const sql of [
     `INSERT INTO "Category" (id,name,slug) VALUES ('fixture-cat','Fixture','fixture')`,
     `INSERT INTO "Product" (id,sku,name,description,price,stock,images,"categoryId","updatedAt") VALUES ('legacy-p','LEGACY','Legacy ihram','Legacy',1200,10,'[]','fixture-cat',now()),('cheap','CHEAP','Belt','Fixture',300,30,'[]','fixture-cat',now()),('race-p','RACE','Last unit','Fixture',700,1,'[]','fixture-cat',now())`,
