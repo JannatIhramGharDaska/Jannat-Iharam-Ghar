@@ -1,6 +1,6 @@
 # GitHub-hosted commerce database release
 
-The [workflow](../.github/workflows/production-commerce.yml) runs only by manual dispatch from `main`. It installs PostgreSQL 18 clients from the signed PGDG package repository on GitHub-hosted Ubuntu. It does not start a PostgreSQL server or publish a Netlify deploy. Both jobs verify the migration and guard files against release `6f096c0`.
+The [workflow](../.github/workflows/production-commerce.yml) runs only by manual dispatch from `main`. It installs PostgreSQL 18 clients from the signed PGDG package repository on GitHub-hosted Ubuntu. It does not start a PostgreSQL server or publish a Netlify deploy. Both jobs verify the migration and guard files against release `0ff4218`.
 
 ## One-time setup
 

@@ -13,7 +13,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENTS = Path("/usr/lib/postgresql/18/bin")
-RELEASE = "6f096c09cc02940599f0ba55b21fb44c5d5a41a4"
+RELEASE = "0ff4218859525d94c914b95d20790fe880d6c0f7"
 MIGRATION = "20261130000000_variants_and_promotions"
 RESTORE_DATABASE = "commerce_restore_verify"
 STATE_TABLES = (
