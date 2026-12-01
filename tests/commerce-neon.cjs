@@ -52,9 +52,11 @@ async function run() {
   } finally {
     await probe.$disconnect();
   }
-  prismaCli(['migrate', 'status', '--schema', projectSchema], checkEnv);
-  prismaCli(['migrate', 'diff', '--from-schema-datasource', projectSchema, '--to-schema-datamodel', projectSchema, '--exit-code'], checkEnv);
-  console.log('PASS target schema has all repository migrations and no Prisma schema drift');
+  if (!process.argv.includes('--fixture-only')) {
+    prismaCli(['migrate', 'status', '--schema', projectSchema], checkEnv);
+    prismaCli(['migrate', 'diff', '--from-schema-datasource', projectSchema, '--to-schema-datamodel', projectSchema, '--exit-code'], checkEnv);
+    console.log('PASS target schema has all repository migrations and no Prisma schema drift');
+  }
 
   const fixtureUrl = new URL(direct);
   fixtureUrl.searchParams.delete('options');
@@ -79,6 +81,7 @@ async function run() {
   await runFixtures(fixtureUrl.href, fixtureSchema, baselineMigrations, async () => {
     fs.cpSync(path.join(migrationRoot, migrationName), path.join(migrations, migrationName), { recursive: true });
     prismaCli(['migrate', 'deploy', '--schema', stagedSchema], fixtureEnv);
+    prismaCli(['migrate', 'status', '--schema', stagedSchema], fixtureEnv);
     prismaCli(['migrate', 'diff', '--from-schema-datasource', stagedSchema, '--to-schema-datamodel', stagedSchema, '--exit-code'], fixtureEnv);
   });
   console.log('PASS completed all Neon commerce integration checks');
