@@ -11,6 +11,10 @@ on:
         description: Compare production schema with the pre-commerce Prisma schema
         type: boolean
         default: false
+      post_migration_only:
+        description: Verify the applied commerce migration and guard without writes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,12 +35,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: bash ops/install-release-clients.sh
-      - if: inputs.schema_only
+      - if: inputs.schema_only || inputs.post_migration_only
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify the production login and recovery target
         env:
           MIGRATION_HISTORY_ONLY: ${{ inputs.migration_history_only }}
           SCHEMA_ONLY: ${{ inputs.schema_only }}
+          POST_MIGRATION_ONLY: ${{ inputs.post_migration_only }}
           PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
           RESTORE_DATABASE_URL: ${{ secrets.RESTORE_DATABASE_URL }}
           PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
@@ -44,6 +49,7 @@ jobs:
           RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
         run: |
           python3 - <<'PY'
+          import hashlib
           import json
           import os
           import re
@@ -69,6 +75,17 @@ jobs:
               except Exception:
                   failures.append(label)
                   print(f"{label} failed with an unexpected error.", file=sys.stderr, flush=True)
+
+          def compare_schema(production, schema):
+              env = dict(os.environ, DATABASE_URL=production.prisma_url, DIRECT_URL=production.prisma_url)
+              result = subprocess.run(
+                  ["node", "node_modules/prisma/build/index.js", "migrate", "diff",
+                   "--from-schema-datasource", str(schema), "--to-schema-datamodel", str(schema),
+                   "--exit-code"],
+                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+              )
+              require(result.returncode != 2, "Production schema differs from the selected Prisma schema.")
+              require(result.returncode == 0, "Prisma schema comparison failed.")
 
           try:
               production_host = os.environ["PRODUCTION_DB_HOST"]
@@ -108,21 +125,63 @@ jobs:
                   raise
               print("Production direct login and PostgreSQL identity verified.", flush=True)
 
+              if os.environ["POST_MIGRATION_ONLY"] == "true":
+                  require(os.environ["SCHEMA_ONLY"] != "true", "Select one schema verification mode.")
+                  release["check_release"]()
+
+                  def applied_history():
+                      production.check_history(upgraded=True)
+                      migration = release["MIGRATION"]
+                      sql = Path("prisma/migrations") / migration / "migration.sql"
+                      expected = hashlib.sha256(sql.read_bytes()).hexdigest()
+                      rows = json.loads(production.sql(
+                          """SELECT coalesce(json_agg(json_build_array(migration_name, checksum)), '[]'::json)
+                          FROM public."_prisma_migrations"
+                          WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
+                            AND migration_name = '20261130000000_variants_and_promotions';""",
+                          "Commerce migration checksum check",
+                      ))
+                      require(rows == [[migration, expected]], "Completed commerce migration checksum differs.")
+                      print(f"Completed migration: {migration}, sha256={expected}", flush=True)
+
+                  def variant_guard():
+                      rows = json.loads(production.sql("""
+                          SELECT coalesce(json_agg(json_build_array(t.tgname, t.tgtype, t.tgenabled)
+                            ORDER BY t.tgname), '[]'::json)
+                          FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+                          JOIN pg_namespace n ON n.oid=p.pronamespace
+                          WHERE t.tgrelid=to_regclass('public."Variant"')
+                            AND NOT t.tgisinternal AND n.nspname='public'
+                            AND p.proname='block_legacy_variant_removal'
+                            AND p.prorettype='trigger'::regtype
+                            AND btrim(regexp_replace(p.prosrc, '[[:space:]]+', ' ', 'g')) =
+                              $guard$BEGIN RAISE EXCEPTION 'Variant removal is disabled during the commerce rollout. Archive the variant instead.' USING ERRCODE = '55000'; END;$guard$
+                            AND t.tgname IN ('block_variant_delete_during_rollout',
+                                            'block_variant_truncate_during_rollout');
+                      """, "Variant guard catalog check"))
+                      require([(name, kind) for name, kind, _ in rows] == [
+                          ("block_variant_delete_during_rollout", 11),
+                          ("block_variant_truncate_during_rollout", 34),
+                      ] and all(enabled in {"O", "A"} for _, _, enabled in rows),
+                          "Expected enabled BEFORE DELETE and BEFORE TRUNCATE guards were not found.")
+
+                  check("Post-migration history and checksum", applied_history)
+                  check("Variant guard definition and enabled triggers", variant_guard)
+                  check("Post-migration Prisma schema comparison",
+                        lambda: compare_schema(production, Path("prisma/schema.prisma")))
+                  check("Production session drain", production.check_quiet)
+                  overrides = production.get_timeout_overrides()
+                  print("Migration role database-specific timeout overrides present: "
+                        + (", ".join(sorted(overrides)) or "none"), flush=True)
+                  sys.exit(bool(failures))
+
               if os.environ["SCHEMA_ONLY"] == "true":
                   with tempfile.TemporaryDirectory() as temp:
                       schema = Path(temp) / "schema.prisma"
                       schema.write_bytes(subprocess.check_output(
                           ["git", "show", "3121b8d:prisma/schema.prisma"], stderr=subprocess.DEVNULL,
                       ))
-                      env = dict(os.environ, DATABASE_URL=production.prisma_url, DIRECT_URL=production.prisma_url)
-                      result = subprocess.run(
-                          ["node", "node_modules/prisma/build/index.js", "migrate", "diff",
-                           "--from-schema-datasource", str(schema), "--to-schema-datamodel", str(schema),
-                           "--exit-code"],
-                          env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
-                      )
-                  require(result.returncode != 2, "Production schema differs from the pre-commerce Prisma schema.")
-                  require(result.returncode == 0, "Prisma schema comparison failed.")
+                      compare_schema(production, schema)
                   print("Production matches the pre-commerce Prisma schema.", flush=True)
                   sys.exit(0)
 
