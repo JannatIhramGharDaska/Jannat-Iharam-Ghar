@@ -1,15 +1,17 @@
 
 import type { Metadata } from 'next';
 import { prisma } from '@/lib/prisma';
-import { absoluteUrl, productPath, serializeJsonLd } from '@/lib/seo';
+import { absoluteUrl, categoryPath, productPath, serializeJsonLd } from '@/lib/seo';
 import { notFound } from 'next/navigation';
 import ProductPurchase from '@/components/ProductPurchase';
+import ProductCard from '@/components/ProductCard';
 import { ProductSelection, SelectedProductGallery } from '@/components/ProductSelection';
 import { activePromotions, applies, offerMessage, quantitySettings } from '@/lib/promotions';
 import { readImages } from '@/lib/variant';
-import { storefrontPricing } from '@/lib/storefront-product';
+import { catalogProduct, storefrontPricing } from '@/lib/storefront-product';
 import Link from 'next/link';
 import { ArrowLeft, ShieldCheck, Truck, Star } from 'lucide-react';
+import styles from './related-products.module.css';
 
 type ProductPageProps = { params: Promise<{ id: string }> };
 
@@ -49,26 +51,38 @@ export default async function ProductPage({ params }: ProductPageProps) {
   const p = await getProduct(id);
   if (!p) notFound();
 
-  const reviews = await prisma.review.findMany({
-    where: {
-      productId: p.id,
-      status: 'Approved',
-    },
-    orderBy: { createdAt: 'desc' },
-    select: {
-      id: true,
-      rating: true,
-      comment: true,
-      createdAt: true,
-      orderItem: {
-        select: {
-          order: {
-            select: { customerName: true },
+  const [reviews, relatedRows, promotions] = await Promise.all([
+    prisma.review.findMany({
+      where: {
+        productId: p.id,
+        status: 'Approved',
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        rating: true,
+        comment: true,
+        createdAt: true,
+        orderItem: {
+          select: {
+            order: {
+              select: { customerName: true },
+            },
           },
         },
       },
-    },
-  });
+    }),
+    prisma.product.findMany({
+      where: { categoryId: p.categoryId, isArchived: false, id: { not: p.id } },
+      select: {
+        id: true, sku: true, name: true, categoryId: true, price: true,
+        salePrice: true, stock: true, stockMode: true, images: true,
+        variants: { orderBy: { id: 'asc' } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+    }),
+    activePromotions(prisma),
+  ]);
 
   const averageRating = reviews.length
     ? reviews.reduce((sum, review) => sum + review.rating, 0) /
@@ -90,19 +104,20 @@ export default async function ProductPage({ params }: ProductPageProps) {
     productImages = [];
   }
 
-  if (productImages.length === 0) {
-    productImages = ['/images/placeholder.svg'];
-  }
-
-  const promotions = p.isArchived ? [] : await activePromotions(prisma);
-  const campaigns = promotions.filter((offer) => offer.kind === 'SALE');
-  const offers = promotions.filter((offer) => offer.kind === 'QUANTITY' && applies(offer, p));
+  const saleCampaigns = promotions.filter((offer) => offer.kind === 'SALE');
+  const relatedProducts = relatedRows
+    .map((row) => ({ id: row.id, sku: row.sku, name: row.name, ...catalogProduct(row, saleCampaigns) }))
+    .sort((a, b) => Number(b.stock > 0) - Number(a.stock > 0))
+    .slice(0, 8);
+  const campaigns = p.isArchived ? [] : saleCampaigns;
+  const offers = p.isArchived ? [] : promotions.filter((offer) => offer.kind === 'QUANTITY' && applies(offer, p));
   const productPricing = storefrontPricing(p, campaigns, undefined, p.variants.length > 0);
   const variants = p.variants.filter((variant) => variant.active).map((variant) => ({
     ...variant, ...storefrontPricing(p, campaigns, variant),
     images: readImages(variant.images),
   }));
   const first = variants.find((variant) => variant.stock > 0) ?? variants[0];
+  const galleryImages = [...new Set([...productImages, ...variants.flatMap((variant) => variant.images)])];
   const displayPrice = first
     ? first.salePrice ?? first.price ?? p.price
     : productPricing.salePrice ?? p.price;
@@ -110,7 +125,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
 
   return (
     <main className="min-h-screen bg-[#080808] text-[#F5F0E6]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 lg:py-12">
+      <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-8 lg:py-10">
 
         {!p.isArchived && (
           <script
@@ -138,7 +153,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
           />
         )}
         {/* Breadcrumb */}
-        <div className="mb-8">
+        <div className="mb-4 sm:mb-6">
           <Link
             href="/shop"
             className="inline-flex items-center gap-2 text-sm text-[#FFD76A] hover:text-white transition-colors"
@@ -149,16 +164,16 @@ export default async function ProductPage({ params }: ProductPageProps) {
         </div>
 
         {/* Product Details */}
-        <ProductSelection initialImages={first?.images.length ? first.images : productImages}>
-        <div className="grid md:grid-cols-2 gap-8 lg:gap-14">
+        <ProductSelection key={p.id} images={galleryImages} initialSelection={{ variantId: first?.id ?? '', image: first?.images[0] }}>
+        <div className="grid gap-5 md:grid-cols-2 md:items-start md:gap-8 lg:gap-12">
 
           {/* Product Gallery */}
-          <div className="rounded-2xl border border-[#B88932]/40 bg-[#141414] p-3 sm:p-5 shadow-[0_10px_40px_rgba(0,0,0,0.45)]">
+          <div className="min-w-0 rounded-2xl border border-[#B88932]/40 bg-[#141414] p-2 shadow-[0_10px_40px_rgba(0,0,0,0.45)] sm:p-3">
             <SelectedProductGallery productName={p.name} />
           </div>
 
           {/* Product Information */}
-          <section className="space-y-6">
+          <section className="min-w-0 space-y-4 sm:space-y-5">
 
             <div className="space-y-3">
               <p className="text-xs sm:text-sm font-semibold uppercase tracking-[0.15em] text-[#E8C46A]">
@@ -167,7 +182,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
                 SKU: {p.sku}
               </p>
 
-              <h1 className="text-3xl sm:text-4xl font-bold leading-tight text-transparent bg-clip-text bg-gradient-to-r from-[#FFF0A5] via-[#E9BA49] to-[#C58A22]">
+              <h1 className="text-2xl font-bold leading-tight text-transparent bg-clip-text bg-gradient-to-r from-[#FFF0A5] via-[#E9BA49] to-[#C58A22] sm:text-3xl lg:text-4xl">
                 {p.name}
               </h1>
 
@@ -205,16 +220,12 @@ export default async function ProductPage({ params }: ProductPageProps) {
               )}
             </div>
 
-            {/* Description */}
-            <p className="text-[#C9C1B4] text-sm sm:text-base leading-relaxed whitespace-pre-wrap">
-              {p.description}
-            </p>
-
             {p.isArchived ? <p>This product is no longer available.</p> : (
-              <div className="rounded-xl border border-[#B88932]/35 bg-[#141414] p-4 sm:p-6">
+              <div className="rounded-2xl border border-[#B88932]/35 bg-[#141414] p-3 sm:p-5">
                 <ProductPurchase product={{
                   id: p.id, sku: p.sku, name: p.name, ...productPricing,
-                  images: productImages, variants,
+                  legacyVariantPicker: p.stockMode === 'ML' || ['ittar', 'wallet', 'wallets'].includes(p.category.name.toLowerCase()),
+                  images: productImages.length ? productImages : ['/images/placeholder.svg'], variants,
                   offers: offers.map((offer) => {
                     const settings = quantitySettings(offer);
                     return { id: offer.id, name: offer.name, message: offerMessage(offer), threshold: settings.minimum + settings.reward, allowOffers: offer.allowOffers };
@@ -222,6 +233,10 @@ export default async function ProductPage({ params }: ProductPageProps) {
                 }} />
               </div>
             )}
+
+            <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#C9C1B4] sm:text-base">
+              {p.description}
+            </p>
 
             {/* Trust Features */}
             <div className="grid grid-cols-2 gap-3">
@@ -317,6 +332,29 @@ export default async function ProductPage({ params }: ProductPageProps) {
             </div>
           )}
         </section>
+
+        {relatedProducts.length > 0 && (
+          <section aria-labelledby="related-products-heading" className="mt-10 border-t border-[#B88932]/40 pt-6 sm:mt-14">
+            <div className="mb-3 flex items-baseline justify-between gap-2 sm:mb-4">
+              <h2 id="related-products-heading" className="text-lg font-bold text-[#F3D27A] sm:text-2xl">
+                You May Also Like
+              </h2>
+              <Link
+                href={categoryPath(p.category.name)}
+                className="shrink-0 rounded px-1 py-2 text-sm font-semibold text-[#FFD76A] hover:text-white focus-visible:outline focus-visible:outline-[#FFD76A]"
+              >
+                View All <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+            <ul className={styles.track}>
+              {relatedProducts.map((product) => (
+                <li key={product.id} className={styles.card}>
+                  <ProductCard product={product} compact />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </div>
     </main>
   );

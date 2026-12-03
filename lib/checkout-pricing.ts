@@ -1,4 +1,5 @@
 import type { Prisma, Promotion } from '@prisma/client';
+import { CheckoutError } from './checkout-errors';
 import { validateCoupon } from '@/lib/coupon';
 import { activePromotions, cents, quantityOffers, salePrice } from '@/lib/promotions';
 import { stockUnits, usesVariantStock } from '@/lib/variant';
@@ -6,9 +7,9 @@ import { stockUnits, usesVariantStock } from '@/lib/variant';
 type StockReservation = { id: string; variant: boolean; quantity: number; available: number; name: string };
 
 export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, couponCode: string, cod: boolean) {
-  if (!Array.isArray(raw) || !raw.length || raw.length > 100) throw new Error('Add up to 100 product lines to your order.');
+  if (!Array.isArray(raw) || !raw.length || raw.length > 100) throw new CheckoutError('Add up to 100 product lines to your order.');
   const ids = [...new Set<string>(raw.map((item) => {
-    if (typeof item?.productId !== 'string') throw new Error('Invalid cart item.');
+    if (typeof item?.productId !== 'string') throw new CheckoutError('Invalid cart item.');
     return item.productId;
   }))];
   const [products, promotions] = await Promise.all([
@@ -23,7 +24,7 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
     const product = productsById.get(item.productId);
     const quantity = item.quantity;
     if (!product || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
-      throw new Error('A product or quantity is unavailable. Refresh your cart.');
+      throw new CheckoutError('A product or quantity is unavailable. Refresh your cart.');
     }
     // Older carts stored just the variant name. Resolve it only when unambiguous.
     const matches = product.variants.filter((variant) => item.variantId
@@ -31,7 +32,7 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
       : variant.name === item.variant);
     const selected = matches.length === 1 ? matches[0] : undefined;
     if ((item.variantId || item.variant || product.variants.length) && !selected?.active) {
-      throw new Error('Select an available variant for ' + product.name + '.');
+      throw new CheckoutError('Select an available variant for ' + product.name + '.');
     }
 
     const variantStock = !!selected && usesVariantStock(product, selected);
@@ -44,7 +45,7 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
       name: product.name,
     };
     reservation.quantity += quantity * stockUnits(product, selected);
-    if (reservation.quantity > reservation.available) throw new Error('Insufficient stock for ' + product.name + '.');
+    if (reservation.quantity > reservation.available) throw new CheckoutError('Insufficient stock for ' + product.name + '.');
     stock.set(key, reservation);
 
     const regular = cents(Math.max(0, selected?.price ?? product.price));
@@ -61,7 +62,7 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
   }
   const quantityDiscount = quantity.applied.reduce((sum, item) => sum + item.amount, 0);
   if (couponCode && [...saleTotals.keys(), ...quantity.applied.map(({ offer }) => offer)].some((offer) => !offer.allowCoupons)) {
-    throw new Error('This coupon cannot be combined with the automatic offers in your cart.');
+    throw new CheckoutError('This coupon cannot be combined with the automatic offers in your cart.');
   }
   const coupon = couponCode ? await validateCoupon(couponCode, (subtotal - quantityDiscount) / 100, db) : null;
   const couponDiscount = cents(coupon?.discount ?? 0);
@@ -70,6 +71,7 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
 
   return {
     stock, coupon,
+    itemNames: lines.map((line) => line.product.name),
     items: lines.map((line) => ({
       productId: line.product.id, quantity: line.quantity, price: line.amount / 100,
       variant: line.variant, variantId: line.variantId,

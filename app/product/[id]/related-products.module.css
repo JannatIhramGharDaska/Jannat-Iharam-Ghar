@@ -1,0 +1,31 @@
+.track {
+  --card-gap: 0.75rem;
+  --visible-cards: 2;
+  display: flex;
+  gap: var(--card-gap);
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-block-end: 0.5rem;
+  scroll-snap-type: x mandatory;
+  scrollbar-color: #8b6328 #141414;
+  scrollbar-width: thin;
+}
+
+.card {
+  flex: 0 0 calc((100% - (var(--visible-cards) - 1) * var(--card-gap)) / var(--visible-cards));
+  min-inline-size: 0;
+  scroll-snap-align: start;
+}
+
+@media (min-width: 768px) {
+  .track { --visible-cards: 3; }
+}
+
+@media (min-width: 1024px) {
+  .track { --visible-cards: 4; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .track { scroll-behavior: smooth; }
+}

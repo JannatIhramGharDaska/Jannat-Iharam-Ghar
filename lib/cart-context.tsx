@@ -29,10 +29,22 @@ interface CartContextType {
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
+const buyNowStorageKey = 'jannat_buy_now';
+
+function isSavedBuyNowItem(value: unknown): value is CartItem {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Partial<CartItem>;
+  return typeof item.id === 'string' && typeof item.productId === 'string' && !!item.productId &&
+    typeof item.sku === 'string' && typeof item.name === 'string' && typeof item.image === 'string' &&
+    typeof item.price === 'number' && Number.isFinite(item.price) &&
+    typeof item.quantity === 'number' && Number.isInteger(item.quantity) && item.quantity > 0 &&
+    (item.variantId === undefined || typeof item.variantId === 'string') &&
+    (item.variant === undefined || typeof item.variant === 'string');
+}
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [buyNowItem, setBuyNowItem] = useState<CartItem | null>(null);
+  const [buyNowItem, setBuyNowSelection] = useState<CartItem | null>(null);
 
   const deliveryFee = 200;
 
@@ -50,6 +62,20 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     localStorage.setItem('jannat_cart', JSON.stringify(cart));
   }, [cart]);
+
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(buyNowStorageKey) ?? 'null');
+      if (isSavedBuyNowItem(saved)) setBuyNowSelection(saved);
+    } catch {
+      // An unavailable session store does not prevent in-memory Buy Now checkout.
+    }
+  }, []);
+
+  const setBuyNowItem = (item: CartItem) => {
+    setBuyNowSelection(item);
+    try { sessionStorage.setItem(buyNowStorageKey, JSON.stringify(item)); } catch { /* Keep the in-memory selection. */ }
+  };
 
   const addToCart = (item: CartItem) => {
     setCart((prev) => {
@@ -86,7 +112,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   };
 
   const clearCart = () => setCart([]);
-  const clearBuyNowItem = () => setBuyNowItem(null);
+  const clearBuyNowItem = () => {
+    setBuyNowSelection(null);
+    try { sessionStorage.removeItem(buyNowStorageKey); } catch { /* The in-memory selection is cleared. */ }
+  };
 
   const cartSubtotal = cart.reduce(
     (acc, item) => acc + item.price * item.quantity,

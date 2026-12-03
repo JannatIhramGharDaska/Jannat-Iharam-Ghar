@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
 import type { Prisma } from '@prisma/client';
 import { validateProductPricing, variantInput } from '@/lib/variant-input';
+import { duplicateActiveCombinations, validateVariantCombinations } from '@/lib/variant-options';
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -126,6 +127,11 @@ export async function PATCH(req: Request, { params }: RouteContext) {
         await tx.product.update({ where: { id }, data: updateData });
       }
       if (variants && retained) {
+        const combinations = variants.map(({ id: variantId, data }) => ({ ...data, id: variantId }));
+        if (duplicateActiveCombinations(combinations).length) {
+          const original = await tx.variant.findMany({ where: { productId: id, active: true } });
+          validateVariantCombinations(combinations, original);
+        }
         await tx.variant.updateMany({
           where: { productId: id, id: { notIn: retained } },
           data: { active: false },

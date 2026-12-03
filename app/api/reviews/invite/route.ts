@@ -3,22 +3,13 @@ import { NextResponse } from 'next/server';
 import { randomBytes, createHash } from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
+import { isReviewRequestSameOrigin, reviewDeadline } from '@/lib/review-invite';
+import { absoluteUrl } from '@/lib/seo';
 
 export const runtime = 'nodejs';
 
 function hashToken(token: string) {
   return createHash('sha256').update(token).digest('hex');
-}
-
-function sameOrigin(req: Request) {
-  const origin = req.headers.get('origin');
-  if (!origin) return true;
-
-  try {
-    return new URL(origin).host === new URL(req.url).host;
-  } catch {
-    return false;
-  }
 }
 
 export async function POST(req: Request) {
@@ -30,7 +21,7 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!sameOrigin(req)) {
+    if (!isReviewRequestSameOrigin(req)) {
       return NextResponse.json(
         { error: 'Invalid request origin.' },
         { status: 403 }
@@ -95,9 +86,7 @@ export async function POST(req: Request) {
     }
 
     // Review expires 15 days after original order placement.
-    const expiresAt = new Date(
-      orderItem.order.createdAt.getTime() + 15 * 24 * 60 * 60 * 1000
-    );
+    const expiresAt = new Date(reviewDeadline(orderItem.order.createdAt));
 
     if (expiresAt.getTime() <= Date.now()) {
       return NextResponse.json(
@@ -134,7 +123,7 @@ export async function POST(req: Request) {
       },
     });
 
-    const reviewUrl = new URL('/review/' + token, req.url).toString();
+    const reviewUrl = absoluteUrl('/review/' + token);
 
     return NextResponse.json({
       success: true,
@@ -143,7 +132,7 @@ export async function POST(req: Request) {
       expiresAt: expiresAt.toISOString(),
       generationCount: invite.generationCount,
       lastGeneratedAt: invite.lastGeneratedAt?.toISOString(),
-    });
+    }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('Review invitation error:', error);
 

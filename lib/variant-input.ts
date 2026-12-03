@@ -1,3 +1,5 @@
+import { encodeVariantColor, readVariantColor } from './variant-options';
+
 export function variantInput(input: Record<string, unknown>, stockMode: string) {
   const name = String(input.name ?? '').trim();
   const price = input.price == null || input.price === '' ? null : Number(input.price);
@@ -18,9 +20,10 @@ export function variantInput(input: Record<string, unknown>, stockMode: string) 
       (stockMode === 'ML' && !independentStock && sizeMl === null)) {
     throw new Error('Every shared-stock ittar variant needs a valid ml size.');
   }
+  const color = readVariantColor(String(input.color ?? ''));
   return {
     name, price, salePrice, stock, sizeMl, independentStock,
-    color: String(input.color ?? '').trim() || null,
+    color: encodeVariantColor(color.name, input.colorHex === undefined ? color.hex : String(input.colorHex ?? '')),
     size: String(input.size ?? '').trim() || null,
     images: JSON.stringify(Array.isArray(input.images) ? input.images : []),
     active: input.active !== false,

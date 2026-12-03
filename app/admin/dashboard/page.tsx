@@ -761,7 +761,7 @@ export default function Dashboard() {
                   />
                 ))}
 
-                <VariantEditor variants={form.variants} onChange={(variants) => setForm({ ...form, variants })} />
+                <VariantEditor variants={form.variants} onChange={(variants) => setForm((current) => ({ ...current, variants }))} />
 
                 <button className="bg-emerald-900 text-white rounded p-3 sm:col-span-2">
                   Save Product
@@ -910,7 +910,7 @@ export default function Dashboard() {
                   </label>
 
                   <VariantEditor variants={editingProduct.variants} stockMode={editingProduct.stockMode}
-                    onChange={(variants) => setEditingProduct({ ...editingProduct, variants })} />
+                    onChange={(variants) => setEditingProduct((current) => current?.id === editingProduct.id ? { ...current, variants } : current)} />
 
                   <div className="flex gap-2 sm:col-span-2">
                     <button className="bg-emerald-900 text-white rounded px-4 py-2">

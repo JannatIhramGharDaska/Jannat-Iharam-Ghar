@@ -5,6 +5,9 @@ import { useParams, useRouter } from 'next/navigation';
 
 import CheckoutSummary from '@/components/CheckoutSummary';
 import type { PricingSummary } from '@/lib/checkout-pricing';
+import type { OrderForWhatsApp } from '@/lib/order-whatsapp';
+import WhatsAppOrderUpdate from './WhatsAppOrderUpdate';
+import OrderItemReviewActions from './OrderItemReviewActions';
 
 type Order = {
   id: string;
@@ -33,6 +36,7 @@ type Order = {
     quantity: number;
     price: number;
     variant: string | null;
+    variantDetails?: OrderForWhatsApp['items'][number]['variantDetails'];
     product: { name: string; sku: string; images?: string };
     reviewInvite: {
       generationCount: number;
@@ -133,6 +137,8 @@ export default function OrderDetailsPage() {
       {error && <p className="rounded border border-red-800 bg-red-950/40 p-3 text-sm text-red-300">{error}</p>}
       {message && <p className="rounded border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300">{message}</p>}
 
+      <WhatsAppOrderUpdate key={JSON.stringify([order.id, order.status, order.shippingProvider, order.trackingNumber])} order={order} busy={busy} />
+
       <section className="grid gap-4 md:grid-cols-2">
         <div className="space-y-3 rounded-2xl border border-amber-500/25 bg-[#151515] shadow-lg shadow-black/30 p-5">
           <h2 className="font-bold text-lg text-amber-300">Customer details</h2>
@@ -164,22 +170,17 @@ export default function OrderDetailsPage() {
       <section className="space-y-4 rounded-2xl border border-amber-500/25 bg-[#151515] shadow-lg shadow-black/30 p-5">
         <h2 className="font-bold text-lg text-amber-300">Ordered products</h2>
         {order.items.map((item) => (
-          <div key={item.id} className="flex flex-wrap justify-between gap-3 border-b border-amber-500/20 pb-4 last:border-0 last:pb-0">
-            <div>
-              <p className="font-semibold text-amber-100">{item.product.name}</p>
-              <p className="text-xs text-zinc-400">SKU: {item.product.sku}</p>
-              {item.variant && <p className="text-sm text-zinc-300">Variant: {item.variant}</p>}
-              <p className="text-sm text-zinc-300">Quantity: {item.quantity}</p>
-              {item.reviewInvite ? (
-                <div className="mt-2 text-xs text-zinc-300">
-                  <p>Review link generated {item.reviewInvite.generationCount} time{item.reviewInvite.generationCount === 1 ? '' : 's'}</p>
-                  {item.reviewInvite.lastGeneratedAt && <p>Last generated: {new Date(item.reviewInvite.lastGeneratedAt).toLocaleString()}</p>}
-                  {item.reviewInvite.usedAt && <p className="text-amber-400">Review link used</p>}
-                </div>
-              ) : <p className="mt-2 text-xs text-zinc-400">Review link not generated yet</p>}
-              {item.review && <p className="mt-1 text-xs">Review received: {item.review.rating}/5 · {item.review.status}</p>}
+          <div key={item.id} className="space-y-3 border-b border-amber-500/20 pb-4 last:border-0 last:pb-0">
+            <div className="flex flex-wrap justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-semibold text-amber-100">{item.product.name}</p>
+                <p className="text-xs text-zinc-400">SKU: {item.product.sku}</p>
+                {item.variant && <p className="text-sm text-zinc-300">Variant: {item.variant}</p>}
+                <p className="text-sm text-zinc-300">Quantity: {item.quantity}</p>
+              </div>
+              <p className="font-semibold text-amber-100">PKR {(item.price * item.quantity).toLocaleString()}</p>
             </div>
-            <p className="font-semibold text-amber-100">PKR {(item.price * item.quantity).toLocaleString()}</p>
+            <OrderItemReviewActions order={order} item={item} busy={busy} />
           </div>
         ))}
       </section>

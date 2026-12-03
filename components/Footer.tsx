@@ -56,7 +56,7 @@ export default function Footer() {
             </li>
             <li className="flex items-center gap-2">
               <Mail className="w-4 h-4 text-gold-400 shrink-0" />
-              <span>jannatihramghar@gmail.com</span>
+              <span className="[overflow-wrap:anywhere]">jannatihramghar@gmail.com</span>
             </li>
             <li className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-gold-400 shrink-0" />

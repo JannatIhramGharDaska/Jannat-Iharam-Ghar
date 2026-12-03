@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { priceCheckout } from '@/lib/checkout-pricing';
+import { CheckoutError, checkoutErrorResponse, readCheckoutJson } from '@/lib/checkout-errors';
 
 export async function POST(request: Request) {
   try {
-    const { items, couponCode, cod } = await request.json();
+    const { items, couponCode, cod } = await readCheckoutJson(request);
     const { summary, items: pricedItems } = await priceCheckout(prisma, items, String(couponCode ?? '').trim(), cod === true);
     return NextResponse.json({ ...summary, unitPrices: pricedItems.map((item) => item.price) });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : 'Could not price your cart.' }, { status: 400 });
+    if (!(error instanceof CheckoutError)) console.error('Checkout quote failed:', error);
+    return checkoutErrorResponse(error, 'quote');
   }
 }

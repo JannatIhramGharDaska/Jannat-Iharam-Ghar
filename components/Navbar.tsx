@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   ShoppingBag,
   Search,
@@ -17,6 +18,7 @@ import { useCart } from '@/lib/cart-context';
 import { useWishlist } from '@/lib/wishlist-context';
 
 export default function Navbar() {
+  const pathname = usePathname();
   const { cart } = useCart();
   const { wishlist } = useWishlist();
 
@@ -42,6 +44,10 @@ export default function Navbar() {
     (sum, item) => sum + item.quantity,
     0
   );
+
+  useEffect(() => {
+    setMobileMenu(false);
+  }, [pathname]);
 
   const categories = [
     'Perfumes',
@@ -99,9 +105,10 @@ export default function Navbar() {
         {/* Logo */}
         <Link
           href="/"
-          className="flex items-center gap-3 min-w-0 shrink-0"
+          className="flex items-center gap-3 min-w-0 jig-press"
+          aria-current={pathname === '/' ? 'page' : undefined}
         >
-          <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-[#111111] border border-[#E9BF55] shadow-[0_0_15px_rgba(255,199,73,0.2)] flex items-center justify-center">
+          <div className="shrink-0 w-11 h-11 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-[#111111] border border-[#E9BF55] shadow-[0_0_15px_rgba(255,199,73,0.2)] flex items-center justify-center">
             {siteLogo ? (
               <img
                 src={siteLogo}
@@ -129,7 +136,7 @@ export default function Navbar() {
         {/* Desktop Search */}
         <form
           onSubmit={submitSearch}
-          className="hidden md:flex flex-1 max-w-lg relative"
+          className="jig-search jig-fields hidden md:flex flex-1 max-w-lg relative"
         >
           <input
             type="search"
@@ -151,13 +158,14 @@ export default function Navbar() {
         </form>
 
         {/* Wishlist + Cart + Mobile Menu */}
-        <div className="flex items-center gap-4">
+        <div className="flex shrink-0 items-center gap-3 sm:gap-4">
 
           {/* Wishlist */}
           <Link
             href="/wishlist"
+            aria-current={pathname === '/wishlist' ? 'page' : undefined}
             aria-label={`Wishlist, ${wishlist.length} saved products`}
-            className="relative flex items-center gap-2 text-[#F3D27A] hover:text-white transition-colors"
+            className="jig-press jig-nav-current relative flex items-center gap-2 text-[#F3D27A] hover:text-white transition-colors"
           >
             <Heart className="w-6 h-6" />
 
@@ -175,12 +183,14 @@ export default function Navbar() {
           {/* Cart */}
           <Link
             href="/cart"
-            className="relative flex items-center gap-2 text-[#F3D27A] hover:text-white transition-colors"
+            aria-current={pathname === '/cart' ? 'page' : undefined}
+            aria-label={`Cart, ${cartCount} items`}
+            className="jig-press jig-nav-current relative flex items-center gap-2 text-[#F3D27A] hover:text-white transition-colors"
           >
             <ShoppingBag className="w-6 h-6" />
 
             {cartCount > 0 && (
-              <span className="absolute -top-2 -right-2 min-w-5 h-5 px-1 rounded-full bg-gradient-to-br from-[#FFF2A7] via-[#E8B747] to-[#B97A13] text-black text-[11px] font-extrabold flex items-center justify-center">
+              <span key={cartCount} aria-hidden="true" className="jig-cart-badge absolute -top-2 -right-2 min-w-5 h-5 px-1 rounded-full bg-gradient-to-br from-[#FFF2A7] via-[#E8B747] to-[#B97A13] text-black text-[11px] font-extrabold flex items-center justify-center">
                 {cartCount}
               </span>
             )}
@@ -200,7 +210,8 @@ export default function Navbar() {
               mobileMenu ? 'Close menu' : 'Open menu'
             }
             aria-expanded={mobileMenu}
-            className="md:hidden text-[#FFD76A] p-1"
+            aria-controls="storefront-mobile-menu"
+            className="jig-press md:hidden text-[#FFD76A] p-1"
           >
             {mobileMenu ? (
               <X className="w-6 h-6" />
@@ -216,7 +227,8 @@ export default function Navbar() {
         <div className="max-w-7xl mx-auto px-6 flex items-center gap-7 overflow-x-auto py-3 text-xs font-semibold whitespace-nowrap">
           <Link
             href="/shop"
-            className="text-[#FFE08A] hover:text-white uppercase tracking-wide transition-colors"
+            aria-current={pathname === '/shop' ? 'location' : undefined}
+            className="jig-nav-current text-[#FFE08A] hover:text-white uppercase tracking-wide transition-colors"
           >
             All Products
           </Link>
@@ -234,68 +246,73 @@ export default function Navbar() {
       </nav>
 
       {/* Mobile Navigation */}
-      {mobileMenu && (
-        <div className="md:hidden bg-[#101010] border-t border-[#D4AF37]/40 px-4 pt-4 pb-6 max-h-[75vh] overflow-y-auto">
+      <nav
+        id="storefront-mobile-menu"
+        hidden={!mobileMenu}
+        aria-label="Mobile navigation"
+        ref={(menu) => { menu?.toggleAttribute('inert', !mobileMenu); }}
+        className="jig-mobile-menu md:hidden bg-[#101010] border-t border-[#D4AF37]/40 px-4 pt-4 pb-6 max-h-[75vh] overflow-y-auto"
+      >
+        <form
+          onSubmit={submitSearch}
+          className="jig-search jig-fields relative mb-5"
+        >
+          <input
+            type="search"
+            placeholder="Search products..."
+            value={searchQuery}
+            onChange={(e) =>
+              setSearchQuery(e.target.value)
+            }
+            className="w-full bg-[#1B1B1B] text-white placeholder:text-gray-400 border border-[#C99A3B] rounded-lg pl-4 pr-11 py-3 text-sm outline-none focus:border-[#FFE08A]"
+          />
 
-          <form
-            onSubmit={submitSearch}
-            className="relative mb-5"
+          <button
+            type="submit"
+            aria-label="Search products"
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#FFD76A]"
           >
-            <input
-              type="search"
-              placeholder="Search products..."
-              value={searchQuery}
-              onChange={(e) =>
-                setSearchQuery(e.target.value)
-              }
-              className="w-full bg-[#1B1B1B] text-white placeholder:text-gray-400 border border-[#C99A3B] rounded-lg pl-4 pr-11 py-3 text-sm outline-none focus:border-[#FFE08A]"
-            />
+            <Search className="w-5 h-5" />
+          </button>
+        </form>
 
-            <button
-              type="submit"
-              aria-label="Search products"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#FFD76A]"
-            >
-              <Search className="w-5 h-5" />
-            </button>
-          </form>
+        <div className="flex flex-col text-sm">
+          <Link
+            href="/shop"
+            onClick={() =>
+              setMobileMenu(false)
+            }
+            aria-current={pathname === '/shop' ? 'location' : undefined}
+            className="jig-nav-current font-bold text-[#FFE08A] py-3 border-b border-[#333333]"
+          >
+            All Products
+          </Link>
 
-          <div className="flex flex-col text-sm">
+          <Link
+            href="/wishlist"
+            aria-current={pathname === '/wishlist' ? 'page' : undefined}
+            onClick={() =>
+              setMobileMenu(false)
+            }
+            className="py-3 border-b border-[#292929] text-[#FFE08A]"
+          >
+            ♡ My Wishlist ({wishlist.length})
+          </Link>
+
+          {categories.map((cat) => (
             <Link
-              href="/shop"
+              key={cat}
+              href={`/shop?category=${encodeURIComponent(cat)}`}
               onClick={() =>
                 setMobileMenu(false)
               }
-              className="font-bold text-[#FFE08A] py-3 border-b border-[#333333]"
+              className="py-3 border-b border-[#292929] text-[#E2D6BB] hover:text-[#FFD76A]"
             >
-              All Products
+              {cat}
             </Link>
-
-            <Link
-              href="/wishlist"
-              onClick={() =>
-                setMobileMenu(false)
-              }
-              className="py-3 border-b border-[#292929] text-[#FFE08A]"
-            >
-              ♡ My Wishlist ({wishlist.length})
-            </Link>
-
-            {categories.map((cat) => (
-              <Link
-                key={cat}
-                href={`/shop?category=${encodeURIComponent(cat)}`}
-                onClick={() =>
-                  setMobileMenu(false)
-                }
-                className="py-3 border-b border-[#292929] text-[#E2D6BB] hover:text-[#FFD76A]"
-              >
-                {cat}
-              </Link>
-            ))}
-          </div>
+          ))}
         </div>
-      )}
+      </nav>
     </header>
   );
 }

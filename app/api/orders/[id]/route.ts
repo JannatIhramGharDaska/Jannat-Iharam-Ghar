@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
+import { readVariantColor } from '@/lib/variant-options';
 
 export async function GET(
   req: Request,
@@ -49,8 +50,31 @@ export async function GET(
       },
     });
 
+    const variantFilters = order.items.filter((item) => item.variantId || item.variant).map((item) => (
+      item.variantId ? { productId: item.productId, id: item.variantId } : { productId: item.productId, name: item.variant! }
+    ));
+    const variants = variantFilters.length ? await prisma.variant.findMany({
+      where: { OR: variantFilters },
+      select: { id: true, productId: true, name: true, color: true, size: true, sizeMl: true },
+    }) : [];
+    const items = order.items.map((item) => {
+      const matches = variants.filter((variant) => variant.productId === item.productId && (
+        item.variantId ? variant.id === item.variantId && (!item.variant || variant.name === item.variant)
+          : variant.name === item.variant
+      ));
+      const variant = matches.length === 1 ? matches[0] : undefined;
+      return {
+        ...item,
+        variantDetails: variant ? {
+          color: readVariantColor(variant.color).name || null,
+          size: variant.size,
+          sizeMl: variant.sizeMl,
+        } : null,
+      };
+    });
+
     return NextResponse.json(
-      { order },
+      { order: { ...order, items } },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {

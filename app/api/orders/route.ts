@@ -3,7 +3,27 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
 import { priceCheckout } from '@/lib/checkout-pricing';
-import { randomUUID } from 'node:crypto';
+import { CheckoutError, checkoutErrorResponse, readCheckoutJson } from '@/lib/checkout-errors';
+import { reserveCheckoutStock } from '@/lib/checkout-stock';
+import type { Prisma } from '@prisma/client';
+import { createHash, randomUUID } from 'node:crypto';
+
+const receiptInclude = { items: { include: { product: true } } } satisfies Prisma.OrderInclude;
+// Neon probes exceeded five seconds in the transaction and two seconds on reacquisition after an expiry.
+const checkoutTransactionOptions = { isolationLevel: 'Serializable', maxWait: 4_000, timeout: 10_000 } as const;
+
+function orderResponse(order: Prisma.OrderGetPayload<{ include: typeof receiptInclude }>, status: number) {
+  return NextResponse.json({
+    success: true,
+    orderNumber: order.orderNumber,
+    total: order.total,
+    discount: order.discount,
+    pricingBreakdown: order.pricingBreakdown,
+    items: order.items.map((item) => ({
+      name: item.product.name, variant: item.variant || undefined, quantity: item.quantity, price: item.price,
+    })),
+  }, { status });
+}
 
 function isValidCloudinaryUrl(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) {
@@ -57,8 +77,9 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  let orderId: string | undefined;
   try {
-    const b = await req.json();
+    const b = await readCheckoutJson(req);
 
     const customerName = String(b.customerName || '').trim();
     const customerPhone = String(b.customerPhone || '').trim();
@@ -70,6 +91,8 @@ export async function POST(req: Request) {
     ).trim();
 
     const isCOD = paymentMethod === 'Cash on Delivery (COD)';
+    const orderNotes = b.orderNotes ? String(b.orderNotes) : null;
+    const couponCode = String(b.couponCode ?? '').trim().toUpperCase();
 
     if (
       !customerName ||
@@ -77,7 +100,7 @@ export async function POST(req: Request) {
       !deliveryAddress ||
       !city ||
       !Array.isArray(b.items) ||
-      !b.items.length
+      !b.items.length || b.items.length > 100
     ) {
       return NextResponse.json(
         {
@@ -86,6 +109,21 @@ export async function POST(req: Request) {
         },
         { status: 400 }
       );
+    }
+
+    const attemptId = req.headers.get('Idempotency-Key');
+    if (attemptId !== null) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(attemptId)) {
+        return NextResponse.json({ success: false, error: 'Invalid checkout attempt. Refresh checkout and try again.' }, { status: 400 });
+      }
+      // The same attempt and order intent reuse the existing primary key. Requotes and reuploads do not change it.
+      const lines = (b.items as Array<{ productId?: string; variantId?: string; variant?: string; quantity?: number } | null>)
+        .map((item) => JSON.stringify([item?.productId, item?.variantId || null, item?.variantId ? null : item?.variant, item?.quantity])).sort();
+      orderId = createHash('sha256').update(JSON.stringify([
+        attemptId.toLowerCase(), customerName, customerPhone, deliveryAddress, city, orderNotes, paymentMethod, couponCode, lines,
+      ])).digest('hex');
+      const existing = await prisma.order.findUnique({ where: { id: orderId }, include: receiptInclude });
+      if (existing) return orderResponse(existing, 200);
     }
 
     let paymentScreenshot: string | null = null;
@@ -105,40 +143,32 @@ export async function POST(req: Request) {
     }
 
     const orderNumber = 'JIG-' + randomUUID().slice(0, 12).toUpperCase();
-    const order = await prisma.$transaction(async (tx) => {
-      const { stock, coupon, items, summary } = await priceCheckout(
-        tx, b.items, String(b.couponCode ?? '').trim(), isCOD,
+    const receipt = await prisma.$transaction(async (tx) => {
+      const { stock, coupon, items, itemNames, summary } = await priceCheckout(
+        tx, b.items, couponCode, isCOD,
       );
       if (b.expectedTotal !== undefined && b.expectedTotal !== summary.total) {
-        throw new Error('Order total changed. Review the updated summary before placing your order.');
+        throw new CheckoutError('Order total changed. Review the updated summary before placing your order.');
       }
       if (coupon) {
         const updated = await tx.coupon.updateMany({
           where: { id: coupon.coupon.id, usedCount: coupon.coupon.usedCount },
           data: { usedCount: { increment: 1 } },
         });
-        if (updated.count !== 1) throw new Error('Coupon is no longer available.');
+        if (updated.count !== 1) throw new CheckoutError('Coupon is no longer available.');
       }
-      for (const key of [...stock.keys()].sort()) {
-        const { id, quantity, variant } = stock.get(key)!;
-        const decrement = { stock: { decrement: quantity } };
-        const result = variant
-          ? await tx.variant.updateMany({ where: { id, active: true, stock: { gte: quantity } }, data: decrement })
-          : await tx.product.updateMany({ where: { id, isArchived: false, stock: { gte: quantity } }, data: decrement });
-        if (result.count !== 1) throw new Error('Insufficient stock. Please refresh your cart.');
-      }
+      await reserveCheckoutStock(tx, stock);
 
-      return tx.order.create({
+      const order = await tx.order.create({
         data: {
+          ...(orderId ? { id: orderId } : {}),
           orderNumber,
           isNew: true,
           customerName,
           customerPhone,
           deliveryAddress,
           city,
-          orderNotes: b.orderNotes
-            ? String(b.orderNotes)
-            : null,
+          orderNotes,
           paymentMethod,
           paymentScreenshot,
           paymentStatus: isCOD ? 'Not Required' : 'Pending',
@@ -153,44 +183,25 @@ export async function POST(req: Request) {
             create: items,
           },
         },
-        include: {
-          items: {
-            include: { product: true },
-          },
-        },
+        select: { orderNumber: true, total: true, discount: true, pricingBreakdown: true },
       });
-    }, { isolationLevel: 'Serializable' });
+      return {
+        ...order,
+        items: items.map((item, index) => ({ name: itemNames[index], variant: item.variant || undefined, quantity: item.quantity, price: item.price })),
+      };
+    }, checkoutTransactionOptions);
 
-    return NextResponse.json(
-      {
-        success: true,
-        orderNumber: order.orderNumber,
-        total: order.total,
-        discount: order.discount,
-        pricingBreakdown: order.pricingBreakdown,
-        items: order.items.map((i) => ({
-          name: i.product.name,
-          variant: i.variant || undefined,
-          quantity: i.quantity,
-          price: i.price,
-        })),
-      },
-      { status: 201 }
-    );
+    return NextResponse.json({ ...receipt, success: true }, { status: 201 });
   } catch (e) {
-    if (e && typeof e === 'object' && 'code' in e && e.code === 'P2034') {
-      return NextResponse.json({ error: 'Stock or pricing changed. Review your cart and try again.' }, { status: 409 });
+    if (!(e instanceof CheckoutError)) console.error('Checkout order failed:', e);
+    if (orderId) {
+      try {
+        const existing = await prisma.order.findUnique({ where: { id: orderId }, include: receiptInclude });
+        if (existing) return orderResponse(existing, 200);
+      } catch (lookupError) {
+        console.error('Checkout receipt lookup failed:', lookupError);
+      }
     }
-
-    return NextResponse.json(
-      {
-        success: false,
-        error:
-          e instanceof Error
-            ? e.message
-            : 'Could not place order.',
-      },
-      { status: 400 }
-    );
+    return checkoutErrorResponse(e, 'order');
   }
 }

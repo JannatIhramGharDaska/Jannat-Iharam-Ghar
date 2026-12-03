@@ -8,6 +8,7 @@ export default function FloatingWhatsApp() {
 
   return (
     <a
+      data-floating-whatsapp
       href={url}
       target="_blank"
       rel="noopener noreferrer"

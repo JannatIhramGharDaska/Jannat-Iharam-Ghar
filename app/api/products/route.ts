@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
 import { validateProductPricing, variantInput } from '@/lib/variant-input';
+import { validateVariantCombinations } from '@/lib/variant-options';
 
 export async function GET(req: Request) {
   try {
@@ -77,6 +78,7 @@ export async function POST(req: Request) {
     const salePrice = b.salePrice == null || b.salePrice === '' ? null : Number(b.salePrice);
     validateProductPricing(price, salePrice, stock);
     const variantData = variants.map((variant: Record<string, unknown>) => variantInput(variant, stockMode));
+    validateVariantCombinations(variantData);
 
     for (const variant of variantData) validateProductPricing(variant.price ?? price, variant.salePrice, variant.stock);
     const categoryName = String(b.category).trim();

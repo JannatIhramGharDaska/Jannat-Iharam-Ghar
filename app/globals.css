@@ -4,6 +4,160 @@
 
 :root { color-scheme: dark; }
 body { background: #0b0b0d; color: #f5f0e6; }
+
+@media (width < 768px) {
+  body:has([data-product-purchase-bar]) {
+    --purchase-bar-height: calc(6rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: var(--purchase-bar-height);
+  }
+
+  [data-product-purchase-bar] {
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    padding-left: max(1rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1rem, env(safe-area-inset-right, 0px));
+  }
+
+  body:has([data-product-purchase-bar]) [data-floating-whatsapp] {
+    bottom: calc(var(--purchase-bar-height) + 0.75rem);
+  }
+
+  body:has(#storefront-mobile-menu:not([hidden])) [data-product-purchase-bar],
+  body:has(#storefront-mobile-menu:not([hidden])):has([data-product-purchase-bar]) [data-floating-whatsapp],
+  body:has([data-product-purchase-controls='visible']) [data-floating-whatsapp] {
+    visibility: hidden;
+  }
+}
 .gold-gradient { background: linear-gradient(135deg,#a77a32 0%,#f0d69b 30%,#c49a50 55%,#f5dfb0 80%,#98702f 100%); }
 .emerald-card { background: #171719; border: 1px solid #383026; transition: border-color .3s ease, box-shadow .3s ease, transform .3s ease; }
 .emerald-card:hover { border-color: #c8a66a; box-shadow: 0 12px 30px rgba(0,0,0,.4); transform: translateY(-2px); }
+
+/* Storefront motion */
+.jig-nav-current[aria-current],
+#storefront-mobile-menu a[aria-current] {
+  text-decoration: underline;
+  text-decoration-color: #c99a3b;
+  text-underline-offset: .32em;
+}
+
+.jig-mobile-menu[hidden] { display: none; }
+.jig-gallery-dialog {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  color: inherit;
+}
+.jig-gallery-dialog:not([open]) { display: none; }
+.jig-gallery-dialog::backdrop { background: #000; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root { --jig-ease: cubic-bezier(.22, .68, .28, 1); }
+
+  .jig-hero-enter { animation: jig-scroll-reveal 550ms var(--jig-ease); }
+  [data-jig-revealed] {
+    animation: jig-scroll-reveal 500ms var(--jig-ease) var(--jig-stagger, 0ms) backwards;
+  }
+  .jig-feedback { animation: jig-enter 180ms var(--jig-ease); }
+  .jig-gallery-image { animation: jig-image-in 200ms var(--jig-ease); }
+  .jig-confirmation { animation: jig-confirm 320ms var(--jig-ease); }
+  .jig-cart-badge { animation: jig-badge 260ms var(--jig-ease); }
+  .jig-skeleton { animation: jig-image-in 260ms var(--jig-ease); }
+
+  .jig-press {
+    transition: scale 150ms var(--jig-ease), color 150ms ease-out,
+      background-color 150ms ease-out, border-color 150ms ease-out;
+  }
+  .jig-press:active:not(:disabled) { scale: .98; }
+  .jig-fields :is(input, select, textarea) {
+    transition: border-color 160ms ease-out, outline-color 160ms ease-out;
+  }
+  .jig-card-image img,
+  .jig-search input[type="search"] {
+    transition: scale 220ms var(--jig-ease), border-color 160ms ease-out;
+  }
+  .jig-card-image:active img { scale: 1.025; }
+  .jig-search:focus-within input { scale: 1.012; }
+  .jig-fields :is(input, textarea):user-invalid { border-color: #f87171; }
+
+  .jig-mobile-menu,
+  .jig-gallery-dialog {
+    opacity: 1;
+    transition: opacity 190ms var(--jig-ease);
+  }
+  .jig-mobile-menu {
+    translate: 0 0;
+    transition: opacity 340ms var(--jig-ease), translate 340ms var(--jig-ease);
+  }
+
+  @supports not (transition-behavior: allow-discrete) {
+    .jig-mobile-menu:not([hidden]) { animation: jig-menu-enter 340ms var(--jig-ease); }
+    .jig-gallery-dialog[open] {
+      animation: jig-enter 190ms var(--jig-ease);
+    }
+  }
+
+  @supports (transition-behavior: allow-discrete) {
+    .jig-mobile-menu {
+      transition: opacity 340ms var(--jig-ease), translate 340ms var(--jig-ease),
+        display 340ms allow-discrete;
+    }
+    .jig-gallery-dialog {
+      transition: opacity 190ms var(--jig-ease), display 190ms allow-discrete,
+        overlay 190ms allow-discrete;
+    }
+    .jig-mobile-menu[hidden],
+    .jig-gallery-dialog:not([open]) { opacity: 0; pointer-events: none; }
+    .jig-mobile-menu[hidden] { translate: 0 -18px; }
+    @starting-style {
+      .jig-mobile-menu:not([hidden]),
+      .jig-gallery-dialog[open] { opacity: 0; }
+      .jig-mobile-menu:not([hidden]) { translate: 0 -18px; }
+    }
+    .jig-gallery-dialog::backdrop {
+      background: rgb(0 0 0 / 95%);
+      transition: background-color 190ms var(--jig-ease), display 190ms allow-discrete,
+        overlay 190ms allow-discrete;
+    }
+    .jig-gallery-dialog:not([open])::backdrop { background-color: transparent; }
+    @starting-style {
+      .jig-gallery-dialog[open]::backdrop { background-color: transparent; }
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .jig-card-image:hover img { scale: 1.035; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jig-mobile-menu *, .jig-gallery-dialog *, .jig-gallery-motion *,
+  .jig-fields *, .jig-press, .jig-card-image img {
+    transition: none !important;
+  }
+}
+
+@keyframes jig-scroll-reveal {
+  from { opacity: .2; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes jig-menu-enter {
+  from { opacity: 0; transform: translateY(-18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes jig-enter {
+  from { opacity: .82; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes jig-image-in {
+  from { opacity: .72; }
+  to { opacity: 1; }
+}
+@keyframes jig-confirm {
+  from { opacity: .65; scale: .9; }
+  to { opacity: 1; scale: 1; }
+}
+@keyframes jig-badge {
+  45% { scale: 1.14; }
+}

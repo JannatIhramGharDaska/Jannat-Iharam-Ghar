@@ -2,11 +2,10 @@
 import { NextResponse } from 'next/server';
 import { createHash } from 'crypto';
 import { prisma } from '@/lib/prisma';
+import { isReviewRequestSameOrigin, reviewDeadline } from '@/lib/review-invite';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const REVIEW_WINDOW_MS = 15 * 24 * 60 * 60 * 1000;
 
 function hashToken(token: string) {
   return createHash('sha256').update(token).digest('hex');
@@ -14,17 +13,6 @@ function hashToken(token: string) {
 
 function validToken(token: string) {
   return /^[a-f0-9]{64}$/i.test(token);
-}
-
-function sameOrigin(req: Request) {
-  const origin = req.headers.get('origin');
-  if (!origin) return true;
-
-  try {
-    return new URL(origin).origin === new URL(req.url).origin;
-  } catch {
-    return false;
-  }
 }
 
 async function findInvitation(token: string) {
@@ -68,7 +56,7 @@ function invitationError(
 
   if (
     now >= invite.expiresAt.getTime() ||
-    now >= order.createdAt.getTime() + REVIEW_WINDOW_MS
+    now >= reviewDeadline(order.createdAt)
   ) {
     return 'This review link has expired.';
   }
@@ -133,7 +121,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    if (!sameOrigin(req)) {
+    if (!isReviewRequestSameOrigin(req)) {
       return NextResponse.json(
         { error: 'Invalid request origin.' },
         { status: 403 }
@@ -195,6 +183,7 @@ export async function POST(req: Request) {
       const updated = await tx.reviewInvite.updateMany({
         where: {
           id: invite.id,
+          tokenHash: invite.tokenHash,
           usedAt: null,
           expiresAt: { gt: now },
         },
@@ -219,7 +208,7 @@ export async function POST(req: Request) {
         !currentOrder ||
         currentOrder.status !== 'Delivered' ||
         now.getTime() >=
-          currentOrder.createdAt.getTime() + REVIEW_WINDOW_MS
+          reviewDeadline(currentOrder.createdAt)
       ) {
         throw new Error('Review is no longer available.');
       }

@@ -1,12 +1,15 @@
 
 'use client'
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useCart } from '@/lib/cart-context';
 import { useCheckoutQuote } from '@/lib/use-checkout-quote';
 import CheckoutSummary from '@/components/CheckoutSummary';
 import { formatWhatsAppMessage } from '@/lib/whatsapp';
 import { CheckCircle2, Copy, Check, Upload, Image as ImageIcon } from 'lucide-react';
+
+const checkoutAttemptStorageKey = 'jig-checkout-attempt';
+type CheckoutAttempt = { fingerprint: string; id: string; expectedTotal: number };
 
 export default function CheckoutPage() {
   const {
@@ -38,8 +41,30 @@ export default function CheckoutPage() {
     paymentMethod: 'Cash on Delivery (COD)',
   });
 
+  const [orderError, setOrderError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false);
+  const attempt = useRef<CheckoutAttempt | null>(null);
+  const [hasAttempt, setHasAttempt] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<any>(null);
+  const confirmationHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (completedOrder) confirmationHeading.current?.focus();
+  }, [completedOrder]);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(checkoutAttemptStorageKey) ?? 'null');
+      if (typeof saved?.id === 'string' && typeof saved.fingerprint === 'string' && Number.isFinite(saved.expectedTotal)) {
+        attempt.current = saved;
+        setHasAttempt(true);
+      }
+    } catch {
+      // The current page can still retain attempts in memory if session storage is unavailable.
+    }
+  }, []);
+
   const [copiedAccount, setCopiedAccount] = useState('');
   const [copiedOrderNumber, setCopiedOrderNumber] = useState(false);
   const [paymentScreenshot, setPaymentScreenshot] = useState<File | null>(null);
@@ -90,24 +115,35 @@ export default function CheckoutPage() {
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLock.current) return;
+    setOrderError('');
 
     if (checkoutItems.length === 0) {
-      return alert(
+      return setOrderError(
         isBuyNow
           ? 'Selected product nahi mila. Product page par wapas ja kar Place Order dobara click karein.'
           : 'Your cart is empty!'
       );
     }
 
-    if (!quote) return alert('Wait for the updated order summary before placing the order.');
-
-    if (isOnlinePayment && !paymentScreenshot) {
-      return alert('Please upload your payment screenshot before placing the order.');
-    }
-
+    submitLock.current = true;
     setSubmitting(true);
 
     try {
+      const coupon = (quote?.couponCode ?? couponCode).trim().toUpperCase();
+      const lines = checkoutItems.map(({ productId, variantId, variant, quantity }) =>
+        JSON.stringify([productId, variantId || null, variantId ? null : variant, quantity])).sort();
+      const fingerprintBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([
+        isBuyNow, Object.values(formData).map((field) => field.trim()), coupon, lines,
+      ])));
+      const fingerprint = Array.from(new Uint8Array(fingerprintBytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const previous = attempt.current?.fingerprint === fingerprint ? attempt.current : null;
+      const expectedTotal = quote?.total ?? previous?.expectedTotal;
+      if (expectedTotal === undefined) throw new Error('Wait for the updated order summary before placing the order.');
+      if (isOnlinePayment && !paymentScreenshot && !previous) {
+        throw new Error('Please upload your payment screenshot before placing the order.');
+      }
+
       let screenshotUrl: string | null = null;
 
       if (isOnlinePayment && paymentScreenshot) {
@@ -133,21 +169,27 @@ export default function CheckoutPage() {
         customerPhone: formData.customerPhone,
         deliveryAddress: formData.deliveryAddress,
         city: formData.city,
-        orderNotes: formData.orderNotes,
+        orderNotes: formData.orderNotes.trim(),
         paymentMethod: formData.paymentMethod,
         paymentScreenshot: screenshotUrl,
-        expectedTotal: quote.total,
-        couponCode: quote.couponCode,
+        expectedTotal,
+        couponCode: coupon,
         items: checkoutItems,
       };
 
+      const submission = { fingerprint, id: previous?.id ?? crypto.randomUUID(), expectedTotal };
+      attempt.current = submission;
+      setHasAttempt(true);
+      try { sessionStorage.setItem(checkoutAttemptStorageKey, JSON.stringify(submission)); } catch { /* In-memory retry remains available. */ }
+
       const response = await fetch('/api/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submission.id },
         body: JSON.stringify(orderPayload),
       });
 
-      const result = await response.json();
+      const result = await response.json().catch(() => null);
+      if (!result) throw new Error('We could not confirm this order. Please retry using the same checkout details.');
 
       if (!response.ok || !result.success) {
         refreshQuote();
@@ -164,6 +206,9 @@ export default function CheckoutPage() {
       };
 
       setCompletedOrder(confirmed);
+      attempt.current = null;
+      setHasAttempt(false);
+      try { sessionStorage.removeItem(checkoutAttemptStorageKey); } catch { /* Storage may be unavailable. */ }
 
       if (isBuyNow) {
         clearBuyNowItem();
@@ -171,8 +216,11 @@ export default function CheckoutPage() {
         clearCart();
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Order could not be placed. Please try again.');
+      setOrderError(err instanceof TypeError
+        ? 'We could not confirm this order. Please retry using the same checkout details.'
+        : err instanceof Error ? err.message : 'Order could not be placed. Please try again.');
     } finally {
+      submitLock.current = false;
       setSubmitting(false);
     }
   };
@@ -183,9 +231,9 @@ export default function CheckoutPage() {
     return (
       <div className="min-h-screen bg-[#080808] text-[#F5F0E6] px-4 py-16">
         <div className="max-w-2xl mx-auto bg-[#151515] border border-[#B88932]/40 rounded-2xl p-6 sm:p-8 text-center shadow-[0_15px_50px_rgba(0,0,0,0.4)]">
-          <CheckCircle2 className="w-16 h-16 text-[#FFD76A] mx-auto mb-4" />
+          <CheckCircle2 className="jig-confirmation w-16 h-16 text-[#FFD76A] mx-auto mb-4" />
 
-          <h1 className="text-2xl font-bold text-[#F5D780] mb-2">
+          <h1 ref={confirmationHeading} tabIndex={-1} className="text-2xl font-bold text-[#F5D780] mb-2">
             JazakAllah! Order Placed Successfully
           </h1>
 
@@ -273,7 +321,7 @@ export default function CheckoutPage() {
       <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-8">
         <form
           onSubmit={handleSubmitOrder}
-          className="lg:col-span-2 bg-[#151515] p-5 sm:p-7 border border-[#8C692F]/50 rounded-2xl space-y-5 shadow-[0_15px_40px_rgba(0,0,0,0.25)]"
+          className="jig-fields lg:col-span-2 bg-[#151515] p-5 sm:p-7 border border-[#8C692F]/50 rounded-2xl space-y-5 shadow-[0_15px_40px_rgba(0,0,0,0.25)]"
         >
           <h2 className="font-bold text-[#FFD76A] text-base mb-2">
             Shipping Information
@@ -374,7 +422,7 @@ export default function CheckoutPage() {
             </select>
 
             {formData.paymentMethod === 'JazzCash (Manual Transfer)' && (
-              <div className="mt-3 rounded-lg border border-[#8D5148]/50 bg-[#241818] p-4 space-y-3">
+              <div className="jig-feedback mt-3 rounded-lg border border-[#8D5148]/50 bg-[#241818] p-4 space-y-3">
                 <h3 className="font-bold text-[#FFBBAA] text-sm">JazzCash Payment Details</h3>
 
                 <div>
@@ -400,7 +448,7 @@ export default function CheckoutPage() {
             )}
 
             {formData.paymentMethod === 'Bank Transfer' && (
-              <div className="mt-3 rounded-lg border border-[#B88932]/40 bg-[#151515] p-4 space-y-3">
+              <div className="jig-feedback mt-3 rounded-lg border border-[#B88932]/40 bg-[#151515] p-4 space-y-3">
                 <h3 className="font-bold text-[#FFD76A] text-sm">Meezan Bank Transfer Details</h3>
 
                 <div>
@@ -431,7 +479,7 @@ export default function CheckoutPage() {
             )}
 
             {formData.paymentMethod === 'Easypaisa (Manual Transfer)' && (
-              <div className="mt-3 rounded-lg border border-[#A77A2B]/50 bg-[#241C0D] p-4">
+              <div className="jig-feedback mt-3 rounded-lg border border-[#A77A2B]/50 bg-[#241C0D] p-4">
                 <h3 className="font-bold text-[#F3D27A] text-sm">Easypaisa</h3>
                 <p className="text-xs text-[#E5C67A] mt-1">
                   Easypaisa payment details will be available soon. Please contact us on WhatsApp for assistance.
@@ -440,7 +488,7 @@ export default function CheckoutPage() {
             )}
 
             {isOnlinePayment && (
-              <div className="mt-3 rounded-lg border border-[#627DA5]/50 bg-[#171D27] p-4 space-y-3">
+              <div className="jig-feedback mt-3 rounded-lg border border-[#627DA5]/50 bg-[#171D27] p-4 space-y-3">
                 <div>
                   <h3 className="font-bold text-[#BBD5FF] text-sm flex items-center gap-2">
                     <Upload size={16} />
@@ -482,17 +530,18 @@ export default function CheckoutPage() {
             )}
           </div>
 
+          {orderError && <p role="alert" className="jig-feedback text-sm text-red-400">{orderError}</p>}
           <button
             type="submit"
-            disabled={submitting || !quote}
-            className="w-full bg-gradient-to-r from-[#C58A22] via-[#FFE08A] to-[#C58A22] hover:brightness-110 disabled:opacity-60 text-[#17110A] font-extrabold py-4 rounded-xl text-sm transition-all mt-4"
+            disabled={submitting || (!quote && !hasAttempt)}
+            className="jig-press w-full bg-gradient-to-r from-[#C58A22] via-[#FFE08A] to-[#C58A22] hover:brightness-110 disabled:opacity-60 text-[#17110A] font-extrabold py-4 rounded-xl text-sm transition-all mt-4"
           >
             {submitting ? 'Uploading Screenshot & Placing Order...' : 'Place Order'}
           </button>
         </form>
 
         {/* Sidebar Summary */}
-        <div className="bg-[#151515] p-6 border border-[#8C692F]/50 rounded-2xl h-fit space-y-5 lg:sticky lg:top-28">
+        <div className="jig-fields bg-[#151515] p-6 border border-[#8C692F]/50 rounded-2xl h-fit space-y-5 lg:sticky lg:top-28">
           <h2 className="font-bold text-[#F5D780] border-b border-[#8C692F]/40 pb-2 text-base">
             Your Order ({checkoutItems.length} items)
           </h2>
