@@ -361,6 +361,30 @@ def compare_restored_schema(production):
             normalized.append(line)
         return "\n".join(normalized)
 
+    def public_schema_access(database):
+        access = json.loads(database.sql(
+            """SELECT json_build_array(
+                 n.nspowner = 'pg_database_owner'::regrole,
+                 pg_has_role(current_user, n.nspowner, 'USAGE'),
+                 has_database_privilege(current_user, current_database(), 'CONNECT'),
+                 has_schema_privilege(current_user, n.oid, 'USAGE'),
+                 has_schema_privilege(current_user, n.oid, 'CREATE'))
+               FROM pg_namespace n WHERE n.nspname = 'public';""",
+            "Read-only public schema ownership and privileges",
+        ))
+        require(isinstance(access, list) and len(access) == 5 and all(access[1:]),
+                "Database role lacks effective public schema ownership or required privileges.")
+        return access[0]
+
+    production_default = public_schema_access(production)
+    recovery_default = public_schema_access(restore)
+    print("Production and recovery roles have effective public schema ownership, CONNECT, USAGE, and CREATE.",
+          flush=True)
+    if production_default != recovery_default:
+        default_side = "production" if production_default else "recovery"
+        print(f"Public schema ownership differs: {default_side} uses pg_database_owner; the other uses an explicit owner.",
+              flush=True)
+
     def extensions(database):
         rows = json.loads(database.sql(
             """SELECT coalesce(json_agg(json_build_array(n.nspname, e.extname, e.extversion)),
@@ -382,6 +406,24 @@ def compare_restored_schema(production):
         require(source_extensions == target_extensions, "Production and restored extension versions or schemas differ.")
         print("Schema dumps differ only in PostgreSQL version or session-marker metadata.", flush=True)
         return
+
+    if source != target and production_default != recovery_default:
+        # PostgreSQL emits this comment-only public schema entry for non-default ownership.
+        no_op = (
+            r"(?m)^--\n-- Name: public; Type: SCHEMA; Schema: -; Owner: [^\n]*\n"
+            r"--\n\n-- \*not\* creating schema, since initdb creates it\n\n+"
+        )
+        if production_default:
+            candidate, removed = re.subn(no_op, "", target)
+            mismatch_resolved = removed == 1 and source == candidate
+        else:
+            candidate, removed = re.subn(no_op, "", source)
+            mismatch_resolved = removed == 1 and candidate == target
+        if mismatch_resolved:
+            require(source_extensions == target_extensions, "Production and restored extension versions or schemas differ.")
+            print("Only the PostgreSQL-generated public schema no-op entry differs; structural definitions match.",
+                  flush=True)
+            return
 
     source_objects, target_objects = schema_dump_parts(source), schema_dump_parts(target)
     report_schema_differences(source_objects, target_objects)
