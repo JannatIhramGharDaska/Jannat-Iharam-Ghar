@@ -52,23 +52,27 @@ def command(args, label, *, env=None, statement=None, stdout=subprocess.PIPE, ti
 
 class Database:
     def __init__(self, secret_name, expected_host, expected_db):
-        require(
-            re.fullmatch(NEON_HOST, expected_host) and "-pooler." not in expected_host,
-            "Expected a verified direct Neon hostname.",
-        )
+        require(expected_host, f"{secret_name}: expected Neon hostname configuration is missing.")
+        require("-pooler." not in expected_host, f"{secret_name}: configured Neon hostname is pooled.")
+        require(re.fullmatch(NEON_HOST, expected_host), f"{secret_name}: configured Neon hostname is invalid.")
         require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,62}", expected_db), "Invalid expected database name.")
+        connection = os.environ.get(secret_name)
+        require(connection, f"{secret_name}: connection secret is missing or empty.")
         try:
-            url = urlsplit(os.environ[secret_name])
+            url = urlsplit(connection)
+            host, port = url.hostname, url.port
             role, password = unquote(url.username or ""), unquote(url.password or "")
-            valid = (
-                url.scheme in {"postgresql", "postgres"}
-                and url.hostname == expected_host and url.port in {None, 5432}
-                and unquote(url.path) == "/" + expected_db
-                and role and password and not url.fragment
-            )
-        except (KeyError, ValueError):
-            valid = False
-        require(valid, f"{secret_name} is missing or does not match the verified Neon target.")
+        except ValueError:
+            raise ReleaseError(f"{secret_name}: invalid PostgreSQL URL format.") from None
+
+        require(url.scheme in {"postgresql", "postgres"} and host and not url.fragment,
+                f"{secret_name}: invalid PostgreSQL URL format.")
+        require(port in {None, 5432}, f"{secret_name}: PostgreSQL URL uses an unsupported port.")
+        require(role and password, f"{secret_name}: PostgreSQL URL is missing authentication fields.")
+        require("-pooler." not in host, f"{secret_name}: PostgreSQL URL uses a pooled endpoint.")
+        require(host == expected_host, f"{secret_name}: PostgreSQL URL hostname does not match configuration.")
+        require(unquote(url.path) == "/" + expected_db,
+                f"{secret_name}: PostgreSQL URL database name does not match the required database.")
 
         self.host, self.database, self.role = expected_host, expected_db, role
         self.env = {

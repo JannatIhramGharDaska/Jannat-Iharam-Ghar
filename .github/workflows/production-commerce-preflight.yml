@@ -107,7 +107,7 @@ jobs:
               release["check_release"]()
               production_host = os.environ["PRODUCTION_DB_HOST"]
               production_name = os.environ["PRODUCTION_DB_NAME"]
-              recovery_host = os.environ["RESTORE_DB_HOST"]
+              recovery_host = os.environ.get("RESTORE_DB_HOST", "")
               require(production_host != recovery_host, "Recovery must use a separate endpoint.")
               require(production_name == "neondb", "Unexpected production database name.")
               production = Database("PRODUCTION_DATABASE_URL", production_host, production_name)
