@@ -275,6 +275,60 @@ def restore_database(production):
     return Database("RESTORE_DATABASE_URL", recovery_host, RESTORE_DATABASE)
 
 
+def schema_dump_parts(dump):
+    """Group pg_dump definitions by object, preserving unknown text and repeated definitions."""
+    header = re.compile(r"-- Name: (.*); Type: ([A-Z0-9 _-]+); Schema: ([^;]+); Owner: (.*)")
+    lines = dump.splitlines()
+    objects = {}
+    section = []
+    key = ("DUMP", "-", "preamble")
+    for index, line in enumerate(lines):
+        match = header.fullmatch(line) if (
+            0 < index < len(lines) - 1 and lines[index - 1] == lines[index + 1] == "--"
+        ) else None
+        if match:
+            section.pop()
+            objects.setdefault(key, []).append("\n".join(section).strip("\n"))
+            name, kind, schema, _owner = match.groups()
+            key = (kind, schema, name)
+            section = []
+        else:
+            section.append(line)
+    objects.setdefault(key, []).append("\n".join(section).strip("\n"))
+    return objects
+
+
+def report_schema_differences(source, target):
+    def safe_identifier(value):
+        if re.fullmatch(r"[A-Za-z0-9_ .()\"-]{1,120}", value):
+            return value
+        return "[identifier omitted]"
+
+    def columns(definitions):
+        result = {}
+        for definition in definitions:
+            if not re.search(r"(?m)^CREATE (?:UNLOGGED )?TABLE .+ \($", definition):
+                continue
+            for line in re.findall(r"(?m)^    \S.*$", definition):
+                match = re.match(r'    ("(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*) (.*)', line)
+                if match and match[1] not in {"CONSTRAINT", "CHECK", "PRIMARY", "UNIQUE", "EXCLUDE", "FOREIGN"}:
+                    result[match[1]] = match[2].rstrip(",")
+        return result
+
+    for key in sorted(source.keys() | target.keys()):
+        before, after = source.get(key), target.get(key)
+        if before == after:
+            continue
+        kind, schema, name = map(safe_identifier, key)
+        status = "definition differs" if before and after else "production only" if before else "recovery only"
+        print(f"Schema difference: {kind} {schema}.{name} ({status}).", flush=True)
+        if kind == "TABLE" and before and after:
+            left_columns, right_columns = columns(before), columns(after)
+            for column in sorted(left_columns.keys() | right_columns.keys()):
+                if left_columns.get(column) != right_columns.get(column):
+                    print(f"Schema difference: COLUMN {schema}.{name}.{safe_identifier(column)}.", flush=True)
+
+
 def compare_restored_schema(production):
     restore = restore_database(production)
     for database in (production, restore):
@@ -286,13 +340,54 @@ def compare_restored_schema(production):
         dump = database.client("pg_dump", [
             "-w", "--schema-only", "--no-owner", "--no-privileges", "--lock-wait-timeout=5s",
         ], "Read-only schema dump", timeout=120)
-        return [
-            line for line in dump.splitlines()
-            if not re.fullmatch(r"\\(?:un)?restrict [A-Za-z0-9]+", line)
-            and not line.startswith(("-- Dumped from database version ", "-- Dumped by pg_dump version "))
-        ]
+        return dump
 
-    require(schema(production) == schema(restore), "Production and restored schema definitions differ.")
+    def normalize(dump):
+        lines = dump.splitlines()
+        normalized = []
+        for index, line in enumerate(lines):
+            # pg_dump puts these lines outside the SQL definition blocks.
+            if index < 12 and (
+                re.fullmatch(r"\\restrict [A-Za-z0-9]+", line)
+                or line.startswith(("-- Dumped from database version ", "-- Dumped by pg_dump version "))
+            ):
+                continue
+            if (
+                index >= len(lines) - 8
+                and "-- PostgreSQL database dump complete" in lines[max(0, index - 8):index]
+                and re.fullmatch(r"\\unrestrict [A-Za-z0-9]+", line)
+            ):
+                continue
+            normalized.append(line)
+        return "\n".join(normalized)
+
+    def extensions(database):
+        rows = json.loads(database.sql(
+            """SELECT coalesce(json_agg(json_build_array(n.nspname, e.extname, e.extversion)),
+               '[]'::json) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace;""",
+            "Read-only extension inventory",
+        ))
+        return {("EXTENSION", schema_name, name): [version] for schema_name, name, version in rows}
+
+    source_dump = schema(production)
+    target_dump = schema(restore)
+    source_extensions, target_extensions = extensions(production), extensions(restore)
+    if source_extensions != target_extensions:
+        report_schema_differences(source_extensions, target_extensions)
+    if source_dump == target_dump:
+        require(source_extensions == target_extensions, "Production and restored extension versions or schemas differ.")
+        return
+    source, target = normalize(source_dump), normalize(target_dump)
+    if source == target:
+        require(source_extensions == target_extensions, "Production and restored extension versions or schemas differ.")
+        print("Schema dumps differ only in PostgreSQL version or session-marker metadata.", flush=True)
+        return
+
+    source_objects, target_objects = schema_dump_parts(source), schema_dump_parts(target)
+    report_schema_differences(source_objects, target_objects)
+    if source_objects == target_objects:
+        print("Object definitions match by name; dump ordering or header text differs. Review required.", flush=True)
+    raise ReleaseError("Production and restored schema definitions differ.")
 
 
 def backup(production):
