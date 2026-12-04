@@ -194,6 +194,23 @@ class Database:
         )
 
 
+def matches_release_sha(approved, dispatched, checkout):
+    """Require the same full Git commit SHA from approval, dispatch and checkout.
+
+    >>> sha = "5a0cd581887fdf59c47cbb84cc140925bb7ad047"
+    >>> matches_release_sha(sha, sha, sha)
+    True
+    >>> all(not matches_release_sha(value, value, value)
+    ...     for value in ("", sha[:7], "g" * 40, "a" * 64, sha + "\\n"))
+    True
+    >>> matches_release_sha(sha, "b" * 40, sha)
+    False
+    >>> matches_release_sha(sha, sha, "b" * 40)
+    False
+    """
+    return re.fullmatch(r"[0-9a-f]{40}", approved) is not None and approved == dispatched == checkout
+
+
 def check_release(*, migration=False):
     allowed_refs = {"refs/heads/main"}
     if not migration:
@@ -202,7 +219,7 @@ def check_release(*, migration=False):
     require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "Start a fresh workflow dispatch.")
     head = command(["git", "rev-parse", "HEAD"], "Release SHA check")
     approved = os.environ.get("APPROVED_RELEASE_SHA", "")
-    require(re.fullmatch(DIGEST, approved) and head == os.environ.get("GITHUB_SHA") == approved,
+    require(matches_release_sha(approved, os.environ.get("GITHUB_SHA"), head),
             "Checkout does not match the approved workflow SHA.")
     command(["git", "merge-base", "--is-ancestor", RELEASE, "HEAD"], "Commerce baseline ancestry check")
     migration_file = f"prisma/migrations/{MIGRATION}/migration.sql"

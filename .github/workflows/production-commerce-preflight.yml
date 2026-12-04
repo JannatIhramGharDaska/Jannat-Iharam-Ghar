@@ -46,6 +46,8 @@ jobs:
         env:
           APPROVED_RELEASE_SHA: ${{ inputs.release_sha }}
         run: test "$APPROVED_RELEASE_SHA" = "$GITHUB_SHA" && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Test release SHA validation
+        run: python3 -m doctest ops/commerce-release-ci.py
       - run: bash ops/install-release-clients.sh
       - if: "!inputs.migration_history_only && !inputs.runtime_permissions_only"
         run: npm ci --ignore-scripts --no-audit --no-fund
