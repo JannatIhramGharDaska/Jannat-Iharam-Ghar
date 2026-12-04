@@ -6,8 +6,8 @@ import { CheckoutError, checkoutErrorResponse, readCheckoutJson } from '@/lib/ch
 export async function POST(request: Request) {
   try {
     const { items, couponCode, cod } = await readCheckoutJson(request);
-    const { summary, items: pricedItems } = await priceCheckout(prisma, items, String(couponCode ?? '').trim(), cod === true);
-    return NextResponse.json({ ...summary, unitPrices: pricedItems.map((item) => item.price) });
+    const { summary, measurement, items: pricedItems } = await priceCheckout(prisma, items, String(couponCode ?? '').trim(), cod === true);
+    return NextResponse.json({ ...summary, measurement, unitPrices: pricedItems.map((item) => item.price) });
   } catch (error) {
     if (!(error instanceof CheckoutError)) console.error('Checkout quote failed:', error);
     return checkoutErrorResponse(error, 'quote');

@@ -223,7 +223,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
             {p.isArchived ? <p>This product is no longer available.</p> : (
               <div className="rounded-2xl border border-[#B88932]/35 bg-[#141414] p-3 sm:p-5">
                 <ProductPurchase product={{
-                  id: p.id, sku: p.sku, name: p.name, ...productPricing,
+                  id: p.id, sku: p.sku, name: p.name, categoryName: p.category.name, ...productPricing,
                   legacyVariantPicker: p.stockMode === 'ML' || ['ittar', 'wallet', 'wallets'].includes(p.category.name.toLowerCase()),
                   images: productImages.length ? productImages : ['/images/placeholder.svg'], variants,
                   offers: offers.map((offer) => {

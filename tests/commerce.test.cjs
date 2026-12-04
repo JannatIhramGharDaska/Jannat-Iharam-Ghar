@@ -121,6 +121,12 @@ test('promotion stacking and coupon totals are server calculated', async () => {
   assert.equal(result.summary.quantityDiscount, 180);
   assert.equal(result.summary.savings, 980);
   assert.equal(result.summary.total, 1690);
+  assert.equal(result.measurement.value, 1420);
+  assert.equal(result.measurement.shipping, 200);
+  assert.equal(result.measurement.codFee, 70);
+  assert.equal(result.measurement.coupon, coupon.id);
+  assert.equal(result.measurement.items.reduce((total, item) => total + Math.round(item.price * 100) * item.quantity, 0), 142_000);
+  assert.equal(result.measurement.items.reduce((total, item) => total + Math.round(item.discount * 100) * item.quantity, 0), 98_000);
 });
 
 test('Pakistan schedule parsing, expiration, overlap and homepage visibility', async () => {

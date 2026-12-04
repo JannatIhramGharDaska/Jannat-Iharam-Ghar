@@ -3,16 +3,20 @@ name: Production commerce read-only preflight
 on:
   workflow_dispatch:
     inputs:
+      release_sha:
+        description: Full approved commit SHA for the selected ref
+        required: true
+        type: string
       migration_history_only:
         description: Inspect only production migration history
         type: boolean
         default: false
       schema_only:
-        description: Compare production schema with the pre-commerce Prisma schema
+        description: Compare production schema with the pre-Web Push Prisma schema
         type: boolean
         default: false
       post_migration_only:
-        description: Verify the applied commerce migration and guard without writes
+        description: Verify the applied Web Push migration and existing variant guard without writes
         type: boolean
         default: false
       runtime_permissions_only:
@@ -29,7 +33,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/storefront-production-release'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: production-backup
@@ -38,8 +42,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify approved commit SHA
+        env:
+          APPROVED_RELEASE_SHA: ${{ inputs.release_sha }}
+        run: test "$APPROVED_RELEASE_SHA" = "$GITHUB_SHA" && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: bash ops/install-release-clients.sh
-      - if: inputs.schema_only || inputs.post_migration_only
+      - if: "!inputs.migration_history_only && !inputs.runtime_permissions_only"
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify the production login and recovery target
         env:
@@ -47,8 +55,9 @@ jobs:
           SCHEMA_ONLY: ${{ inputs.schema_only }}
           POST_MIGRATION_ONLY: ${{ inputs.post_migration_only }}
           RUNTIME_PERMISSIONS_ONLY: ${{ inputs.runtime_permissions_only }}
+          APPROVED_RELEASE_SHA: ${{ inputs.release_sha }}
           PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
-          RESTORE_DATABASE_URL: ${{ secrets.RESTORE_DATABASE_URL }}
+          RESTORE_DATABASE_URL: ${{ secrets.WEB_PUSH_RESTORE_DATABASE_URL }}
           PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
           PRODUCTION_DB_NAME: ${{ vars.PRODUCTION_DB_NAME }}
           RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
@@ -93,6 +102,7 @@ jobs:
               require(result.returncode == 0, "Prisma schema comparison failed.")
 
           try:
+              release["check_release"]()
               production_host = os.environ["PRODUCTION_DB_HOST"]
               production_name = os.environ["PRODUCTION_DB_NAME"]
               recovery_host = os.environ["RESTORE_DB_HOST"]
@@ -130,7 +140,10 @@ jobs:
                   raise
               print("Production direct login and PostgreSQL identity verified.", flush=True)
 
-              if os.environ["RUNTIME_PERMISSIONS_ONLY"] == "true":
+              full_preflight = not any(os.environ[name] == "true" for name in (
+                  "MIGRATION_HISTORY_ONLY", "SCHEMA_ONLY", "POST_MIGRATION_ONLY", "RUNTIME_PERMISSIONS_ONLY",
+              ))
+              if full_preflight or os.environ["RUNTIME_PERMISSIONS_ONLY"] == "true":
                   require(production.sql("""
                       SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
                         AND has_schema_privilege(current_user, 'public', 'USAGE');
@@ -144,6 +157,13 @@ jobs:
                                ('Review', 'SELECT INSERT UPDATE'), ('ReviewInvite', 'SELECT INSERT UPDATE'),
                                ('MediaAsset', 'SELECT INSERT UPDATE DELETE'), ('SiteDesign', 'SELECT INSERT UPDATE'),
                                ('Coupon', 'SELECT INSERT UPDATE'), ('Promotion', 'SELECT INSERT UPDATE')
+                        UNION ALL
+                        SELECT relation, 'SELECT INSERT UPDATE DELETE' FROM (VALUES
+                          ('AdminPushSubscription'), ('OrderPushJob'), ('OrderPushDelivery'), ('AdminPushRateLimit')
+                        ) AS push(relation)
+                        WHERE EXISTS (SELECT 1 FROM public."_prisma_migrations"
+                          WHERE migration_name='20261204000000_admin_web_push'
+                            AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
                       )
                       SELECT coalesce(json_agg(json_build_array(relation, operation)
                         ORDER BY relation, operation), '[]'::json)
@@ -158,30 +178,18 @@ jobs:
                       SELECT pg_get_userbyid(datdba) = current_user
                       FROM pg_database WHERE datname=current_database();
                   """, "Production database owner check")
-                  print("Application role neondb_owner has required privileges on all 12 commerce tables.",
+                  print("Application role neondb_owner has the required privileges for the applied schema.",
                         flush=True)
                   print(f"Application role owns the production database: {'yes' if owner == 't' else 'no'}.",
                         flush=True)
-                  sys.exit(0)
+                  if not full_preflight:
+                      sys.exit(0)
 
               if os.environ["POST_MIGRATION_ONLY"] == "true":
                   require(os.environ["SCHEMA_ONLY"] != "true", "Select one schema verification mode.")
-                  release["check_release"]()
-
                   def applied_history():
                       production.check_history(upgraded=True)
-                      migration = release["MIGRATION"]
-                      sql = Path("prisma/migrations") / migration / "migration.sql"
-                      expected = hashlib.sha256(sql.read_bytes()).hexdigest()
-                      rows = json.loads(production.sql(
-                          """SELECT coalesce(json_agg(json_build_array(migration_name, checksum)), '[]'::json)
-                          FROM public."_prisma_migrations"
-                          WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
-                            AND migration_name = '20261130000000_variants_and_promotions';""",
-                          "Commerce migration checksum check",
-                      ))
-                      require(rows == [[migration, expected]], "Completed commerce migration checksum differs.")
-                      print(f"Completed migration: {migration}, sha256={expected}", flush=True)
+                      print(f"Completed migration and checksum verified: {release['MIGRATION']}", flush=True)
 
                   def variant_guard():
                       rows = json.loads(production.sql("""
@@ -214,15 +222,16 @@ jobs:
                         + (", ".join(sorted(overrides)) or "none"), flush=True)
                   sys.exit(bool(failures))
 
-              if os.environ["SCHEMA_ONLY"] == "true":
+              if full_preflight or os.environ["SCHEMA_ONLY"] == "true":
                   with tempfile.TemporaryDirectory() as temp:
                       schema = Path(temp) / "schema.prisma"
                       schema.write_bytes(subprocess.check_output(
-                          ["git", "show", "3121b8d:prisma/schema.prisma"], stderr=subprocess.DEVNULL,
+                          ["git", "show", f"{release['RELEASE']}:prisma/schema.prisma"], stderr=subprocess.DEVNULL,
                       ))
                       compare_schema(production, schema)
-                  print("Production matches the pre-commerce Prisma schema.", flush=True)
-                  sys.exit(0)
+                  print("Production matches the pre-Web Push Prisma schema.", flush=True)
+                  if not full_preflight:
+                      sys.exit(0)
 
               def history():
                   try:
@@ -293,7 +302,7 @@ jobs:
                   require(count == "0", f"Other enabled logins with a possible write path: {count}.")
 
               def recovery_target():
-                  recovery = Database("RESTORE_DATABASE_URL", recovery_host, release["RESTORE_DATABASE"])
+                  recovery = release["restore_database"](production)
                   recovery.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
                   recovery.check_identity(allow_newer=True)
                   require(recovery.sql(

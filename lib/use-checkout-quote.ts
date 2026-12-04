@@ -3,8 +3,9 @@
 import { useEffect, useState } from 'react';
 import type { CartItem } from '@/lib/cart-context';
 import type { PricingSummary } from '@/lib/checkout-pricing';
+import type { CommerceAmounts } from './commerce-measurement';
 
-type Quote = PricingSummary & { unitPrices: number[] };
+type Quote = PricingSummary & { unitPrices: number[]; measurement: CommerceAmounts };
 type Result = { key: string; quote?: Quote; error?: string };
 
 export function useCheckoutQuote(items: CartItem[], couponCode = '', cod = false) {

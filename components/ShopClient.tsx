@@ -1,8 +1,10 @@
 'use client';
 
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import ProductCard, { type ProductProps } from '@/components/ProductCard';
+import { setCatalogLocation, trackSearch } from '@/lib/storefront-tracking';
+import { useTrackingPreferences } from '@/lib/use-storefront-tracking';
 
 export default function ShopClient({ products }: { products: ProductProps[] }) {
   const searchParams = useSearchParams();
@@ -10,6 +12,8 @@ export default function ShopClient({ products }: { products: ProductProps[] }) {
   const urlCategory = searchParams.get('category') || 'All';
   const [search, setSearch] = useState(urlSearch);
   const [category, setCategory] = useState(urlCategory);
+  const preference = useTrackingPreferences();
+  const measured = useRef({ query: '', sent: new Set<'ga' | 'meta'>() });
 
   useEffect(() => {
     setSearch(urlSearch);
@@ -35,6 +39,30 @@ export default function ShopClient({ products }: { products: ProductProps[] }) {
       return matchesCategory && (!query || searchableText.includes(query));
     });
   }, [products, search, category]);
+
+  const safeTerms = useMemo(() => {
+    const terms = new Map<string, string>();
+    for (const product of products) {
+      for (const term of [product.name, product.sku, product.categoryName]) {
+        if (term && /^[\p{L}\p{N} .()/_-]{1,100}$/u.test(term) && !/\d(?:[ .-]?\d){6}/.test(term)) {
+          terms.set(term.trim().toLowerCase(), term.trim());
+        }
+      }
+    }
+    return terms;
+  }, [products]);
+
+  useEffect(() => {
+    setCatalogLocation(safeTerms.get(urlSearch.trim().toLowerCase()), categories.includes(urlCategory) ? urlCategory : undefined);
+  }, [categories, safeTerms, urlCategory, urlSearch]);
+
+  useEffect(() => {
+    const query = search.trim().toLowerCase();
+    if (measured.current.query !== query) measured.current = { query, sent: new Set() };
+    if (!query || !preference) return;
+    const timer = window.setTimeout(() => trackSearch(safeTerms.get(query) || '(other catalog search)', measured.current.sent), 450);
+    return () => window.clearTimeout(timer);
+  }, [preference, safeTerms, search]);
 
   return (
     <>

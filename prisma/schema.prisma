@@ -6,6 +6,7 @@ datasource db {
 
 generator client {
   provider = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 model Admin {
@@ -13,6 +14,7 @@ model Admin {
   username  String   @unique
   password  String
   createdAt DateTime @default(now())
+  pushSubscriptions AdminPushSubscription[]
 }
 
 model Category {
@@ -87,6 +89,56 @@ model Order {
   coupon     Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
   isNew      Boolean @default(false)
   adminNotes String?
+  pushJob OrderPushJob?
+}
+
+model AdminPushSubscription {
+  id        String   @id @default(uuid())
+  adminId   String
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  deliveries OrderPushDelivery[]
+
+  @@index([adminId])
+}
+
+model OrderPushJob {
+  orderId      String   @id
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+  nextAttempt  DateTime @default(now())
+  leaseUntil   DateTime?
+  leaseToken   String?
+  initialized  Boolean  @default(false)
+  finishedAt   DateTime?
+  deliveries   OrderPushDelivery[]
+
+  @@index([finishedAt, nextAttempt])
+  @@index([createdAt])
+}
+
+model OrderPushDelivery {
+  orderId        String
+  subscriptionId String
+  job            OrderPushJob @relation(fields: [orderId], references: [orderId], onDelete: Cascade)
+  subscription   AdminPushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  attempts       Int @default(0)
+  nextAttempt    DateTime @default(now())
+  finishedAt     DateTime?
+
+  @@id([orderId, subscriptionId])
+  @@index([subscriptionId])
+}
+
+model AdminPushRateLimit {
+  key       String @id
+  expiresAt DateTime
+  count     Int
+
+  @@index([expiresAt])
 }
 
 model OrderItem {

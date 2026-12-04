@@ -13,12 +13,20 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENTS = Path("/usr/lib/postgresql/18/bin")
-RELEASE = "0ff4218859525d94c914b95d20790fe880d6c0f7"
-MIGRATION = "20261130000000_variants_and_promotions"
-RESTORE_DATABASE = "commerce_restore_verify"
+RELEASE = "807e4d1af8d672dbbd144617f8763627da1b2261"
+MIGRATION = "20261204000000_admin_web_push"
+REVIEWED_FILES = {
+    "prisma/schema.prisma": "f7f2262aba15994024e8dc2d2359c9d7982d6d0351129c51a815ba3e40e7898a",
+    "package.json": "fd64aa259661247517aa6ad1c33ba53f20b2c2031b48f47dc390132704898fa5",
+    "package-lock.json": "435324d8e07f21feb9353083881e0e2dd6fd0adcc24879375e6065f168db823e",
+    f"prisma/migrations/{MIGRATION}/migration.sql":
+        "257d8e211fa948d9aeed709a560ef785b601a2cc6af7684dede2dc9ec6f6a8e1",
+}
+RESTORE_DATABASE = "web_push_restore_verify"
+PROTECTED_RESTORE_DATABASES = {"neondb", "commerce_restore_verify"}
 STATE_TABLES = (
     "Admin", "Category", "Coupon", "MediaAsset", "Order", "OrderItem",
-    "Product", "Review", "ReviewInvite", "SiteDesign", "Variant",
+    "Product", "Promotion", "Review", "ReviewInvite", "SiteDesign", "Variant",
 )
 NEON_HOST = r"ep-[a-z0-9-]+\.[a-z0-9.-]+\.neon\.tech"
 DIGEST = r"[0-9a-f]{64}"
@@ -97,20 +105,27 @@ class Database:
         require(version // 10000 == 18 or (allow_newer and version // 10000 > 18), "Expected PostgreSQL server major 18.")
 
     def check_history(self, *, upgraded=False):
-        expected = sorted(
-            folder.name for folder in (ROOT / "prisma/migrations").iterdir()
-            if folder.is_dir() and (upgraded or folder.name != MIGRATION)
-        )
+        expected = {}
+        for folder in (ROOT / "prisma/migrations").iterdir():
+            if folder.is_dir() and (upgraded or folder.name != MIGRATION):
+                sql = (folder / "migration.sql").read_bytes()
+                lf = sql.replace(b"\r\n", b"\n")
+                expected[folder.name] = {
+                    hashlib.sha256(data).hexdigest() for data in (sql, lf, lf.replace(b"\n", b"\r\n"))
+                }
         raw = self.sql(
             """SELECT json_build_array(
-                coalesce(array_agg(migration_name ORDER BY migration_name)
-                  FILTER (WHERE finished_at IS NOT NULL), ARRAY[]::text[]),
+                coalesce(json_agg(json_build_array(migration_name, checksum) ORDER BY migration_name)
+                  FILTER (WHERE finished_at IS NOT NULL), '[]'::json),
                 count(*) FILTER (WHERE finished_at IS NULL)
             ) FROM public."_prisma_migrations" WHERE rolled_back_at IS NULL;""",
             "Prisma history check",
         )
         applied, failed = json.loads(raw)
-        require(not failed and applied == expected, "Migration history is unexpected or has a failed migration.")
+        require(not failed and [name for name, _ in applied] == sorted(expected),
+                "Migration history is unexpected or has a failed migration.")
+        require(all(digest in expected[name] for name, digest in applied),
+                "An applied migration checksum differs from the reviewed history.")
 
     def check_quiet(self):
         result = self.sql(
@@ -179,14 +194,25 @@ class Database:
         )
 
 
-def check_release():
-    require(os.environ.get("GITHUB_REF") == "refs/heads/main", "Use the main branch release workflow.")
+def check_release(*, migration=False):
+    allowed_refs = {"refs/heads/main"}
+    if not migration:
+        allowed_refs.add("refs/heads/storefront-production-release")
+    require(os.environ.get("GITHUB_REF") in allowed_refs, "Use an approved release workflow ref.")
     require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "Start a fresh workflow dispatch.")
-    command(
-        ["git", "diff", "--quiet", RELEASE, "HEAD", "--", "prisma", "package.json", "package-lock.json",
-         "ops/guard-legacy-variant-writes.sql"],
-        "Reviewed release file comparison",
-    )
+    head = command(["git", "rev-parse", "HEAD"], "Release SHA check")
+    approved = os.environ.get("APPROVED_RELEASE_SHA", "")
+    require(re.fullmatch(DIGEST, approved) and head == os.environ.get("GITHUB_SHA") == approved,
+            "Checkout does not match the approved workflow SHA.")
+    command(["git", "merge-base", "--is-ancestor", RELEASE, "HEAD"], "Commerce baseline ancestry check")
+    migration_file = f"prisma/migrations/{MIGRATION}/migration.sql"
+    command(["git", "diff", "--quiet", RELEASE, "HEAD", "--", "prisma/migrations",
+             "ops/guard-legacy-variant-writes.sql", f":(exclude){migration_file}"],
+            "Historical migration and guard comparison")
+    for path, expected in REVIEWED_FILES.items():
+        content = (ROOT / path).read_bytes().replace(b"\r\n", b"\n")
+        require(hashlib.sha256(content).hexdigest() == expected,
+                f"Reviewed release checksum differs for {path}.")
 
 
 def archive_path():
@@ -217,12 +243,17 @@ def backup_recipient(value):
     return key.group(1)
 
 
+def restore_database(production):
+    recovery_host = os.environ.get("RESTORE_DB_HOST", "")
+    require(recovery_host != production.host and production.database != RESTORE_DATABASE
+            and RESTORE_DATABASE not in PROTECTED_RESTORE_DATABASES,
+            "Recovery must use a separate Neon endpoint and the dedicated Web Push restore database.")
+    return Database("RESTORE_DATABASE_URL", recovery_host, RESTORE_DATABASE)
+
+
 def backup(production):
     recipient = backup_recipient(os.environ.get("BACKUP_AGE_RECIPIENT", ""))
-    recovery_host = os.environ.get("RESTORE_DB_HOST", "")
-    require(recovery_host != production.host and production.database != RESTORE_DATABASE,
-            "Recovery must use a separate Neon endpoint and database.")
-    restore = Database("RESTORE_DATABASE_URL", recovery_host, RESTORE_DATABASE)
+    restore = restore_database(production)
     restore.check_identity(allow_newer=True)
     require(restore.sql(
         """SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -296,7 +327,7 @@ def migrate(production):
         """SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid=l.relation
            JOIN pg_namespace n ON n.oid=c.relnamespace
            WHERE l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
-           AND n.nspname='public' AND c.relname IN ('Variant','Order','OrderItem')
+           AND n.nspname='public' AND c.relname IN ('Admin','Order')
            AND l.pid IS DISTINCT FROM pg_backend_pid();""",
         "Migration lock check",
     ) == "0", "Migration tables still have lock holders.")
@@ -311,9 +342,6 @@ def migrate(production):
             "SELECT current_setting('lock_timeout') || '|' || current_setting('statement_timeout');",
             "Migration timeout verification",
         ) == "3s|1min", "Migration timeouts are not effective.")
-        production.client("psql", [
-            "-X", "-w", "-v", "ON_ERROR_STOP=1", "-f", "ops/guard-legacy-variant-writes.sql",
-        ], "Legacy variant guard installation")
         require(production.sql(
             """SELECT count(*) FROM pg_trigger WHERE tgrelid=to_regclass('public."Variant"')
                AND tgname IN ('block_variant_delete_during_rollout','block_variant_truncate_during_rollout')
@@ -335,17 +363,17 @@ def migrate(production):
             except (ReleaseError, subprocess.TimeoutExpired):
                 restore_failed = True
         require(not restore_failed, "Could not restore migration-role timeout settings. Keep maintenance active.")
-    print("Production migration and schema verified. The variant guard is installed.")
+    print("Admin Web Push migration and schema verified. The existing variant guard is enabled.")
 
 
 def main():
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    check_release()
-    production = Database("PRODUCTION_DATABASE_URL",
-                          os.environ.get("PRODUCTION_DB_HOST", ""), os.environ.get("PRODUCTION_DB_NAME", ""))
     phase = sys.argv[1] if len(sys.argv) == 2 else ""
     require(phase in {"backup", "migrate"}, "Select a known workflow phase.")
+    check_release(migration=phase == "migrate")
+    production = Database("PRODUCTION_DATABASE_URL",
+                          os.environ.get("PRODUCTION_DB_HOST", ""), os.environ.get("PRODUCTION_DB_NAME", ""))
     (backup if phase == "backup" else migrate)(production)
 
 

@@ -1,0 +1,13 @@
+{
+  "id": "/admin/",
+  "name": "Jannat Ihram Ghar Admin",
+  "short_name": "JIG Admin",
+  "start_url": "/admin/dashboard",
+  "scope": "/admin/",
+  "display": "standalone",
+  "background_color": "#090909",
+  "theme_color": "#090909",
+  "icons": [
+    { "src": "/favicon-96x96.png", "sizes": "96x96", "type": "image/png" }
+  ]
+}

@@ -591,12 +591,14 @@ export default function Dashboard() {
           </p>
         </div>
 
-        <button
-          onClick={logout}
-          className="border border-[#a57c35] text-[#f5d480] bg-[#171717] rounded-lg px-4 py-2"
-        >
-          Logout
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => router.push('/admin/notifications')} className="border border-[#a57c35] text-[#f5d480] bg-[#171717] rounded-lg px-4 py-2">
+            Notifications
+          </button>
+          <button onClick={logout} className="border border-[#a57c35] text-[#f5d480] bg-[#171717] rounded-lg px-4 py-2">
+            Logout
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2 mb-5">

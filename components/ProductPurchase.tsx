@@ -9,6 +9,8 @@ import { absoluteUrl, productPath } from '@/lib/seo';
 import { WHATSAPP_NUMBER } from '@/lib/whatsapp';
 import { readVariantColor, variantColorKey, variantOptionKey, variantOptionMode } from '@/lib/variant-options';
 import { useProductSelection } from './ProductSelection';
+import { trackCommerce } from '@/lib/storefront-tracking';
+import { useCommerceView } from '@/lib/use-storefront-tracking';
 
 function publicImageUrl(image: string) {
   const source = image.trim();
@@ -34,6 +36,7 @@ type Product = {
   id: string;
   sku: string;
   name: string;
+  categoryName?: string;
   price: number;
   salePrice: number | null;
   stock: number;
@@ -138,12 +141,17 @@ export default function ProductPurchase({
     productId: product.id,
     sku: product.sku,
     name: product.name,
+    category: product.categoryName,
     price: selectedPrice,
     image: images[0],
     variant: variant?.name,
     variantId: variant?.id,
     quantity: qty,
   };
+  useCommerceView('product', {
+    items: [{ ...selectedItem, quantity: 1, discount: Math.max(0, regularPrice - selectedPrice) }],
+    value: selectedPrice,
+  }, product.id);
 
   function selectVariant(item?: typeof variant) {
     setSelectedVariant(item?.id ?? '');
@@ -162,6 +170,10 @@ export default function ProductPurchase({
   function addSelectedToCart() {
     if (!canPurchase) return;
     addToCart(selectedItem);
+    trackCommerce('add', {
+      items: [{ ...selectedItem, discount: Math.max(0, regularPrice - selectedPrice) }],
+      value: Math.round(selectedPrice * qty * 100) / 100,
+    });
     setCartFeedback((count) => count + 1);
   }
 

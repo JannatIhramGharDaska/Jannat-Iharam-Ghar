@@ -95,9 +95,9 @@ test('review request uses Roman Urdu, keeps the editable draft, and appends the 
 test('admin order details expose variant options only for matching and unambiguous order lines', async () => {
   const params = { params: Promise.resolve({ id: order.id }) };
   const request = new Request('http://localhost/api/orders/fixture-order');
-  auth.isAdmin = async () => false;
+  auth.currentAdmin = async () => null;
   assert.equal((await orderRoute.GET(request, params)).status, 401);
-  auth.isAdmin = async () => true;
+  auth.currentAdmin = async () => ({ id: 'fixture-admin' });
   const lines = [...order.items, { ...order.items[0], id: 'historical', variant: 'Original label' }];
   prisma.order.findUnique = async () => order;
   prisma.order.update = async ({ data }) => {

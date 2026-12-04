@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
+import TrackingPreferences from '@/components/TrackingPreferences';
 import './globals.css';
 import { SITE_URL } from '@/lib/seo';
 import Navbar from '@/components/Navbar';
@@ -62,6 +64,7 @@ export default function RootLayout({
         <CartProvider>
           <WishlistProvider>
             <Navbar />
+            <Suspense fallback={null}><TrackingPreferences /></Suspense>
             <main className="flex-grow">{children}</main>
             <Footer />
             <FloatingWhatsApp />

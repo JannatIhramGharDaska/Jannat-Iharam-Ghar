@@ -3,3 +3,8 @@
   to = "https://jannatihramghar.com/:splat"
   status = 301
   force = true
+
+[functions."order-push-recovery"]
+  schedule = "@hourly"
+  external_node_modules = ["@prisma/client"]
+  included_files = ["node_modules/.prisma/client/*.js", "node_modules/.prisma/client/schema.prisma", "node_modules/.prisma/client/libquery_engine-rhel-openssl-3.0.x.so.node"]

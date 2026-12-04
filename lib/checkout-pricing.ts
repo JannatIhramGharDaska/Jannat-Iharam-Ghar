@@ -3,6 +3,7 @@ import { CheckoutError } from './checkout-errors';
 import { validateCoupon } from '@/lib/coupon';
 import { activePromotions, cents, quantityOffers, salePrice } from '@/lib/promotions';
 import { stockUnits, usesVariantStock } from '@/lib/variant';
+import type { CommerceItem } from './commerce-measurement';
 
 type StockReservation = { id: string; variant: boolean; quantity: number; available: number; name: string };
 
@@ -13,7 +14,7 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
     return item.productId;
   }))];
   const [products, promotions] = await Promise.all([
-    db.product.findMany({ where: { id: { in: ids }, isArchived: false }, include: { variants: true } }),
+    db.product.findMany({ where: { id: { in: ids }, isArchived: false }, include: { variants: true, category: { select: { name: true } } } }),
     activePromotions(db),
   ]);
   const productsById = new Map(products.map((product) => [product.id, product]));
@@ -68,9 +69,41 @@ export async function priceCheckout(db: Prisma.TransactionClient, raw: unknown, 
   const couponDiscount = cents(coupon?.discount ?? 0);
   const deliveryFee = 200;
   const codFee = cod ? 70 : 0;
+  const afterOffers = subtotal - quantityDiscount;
+  // Allocate the coupon on post-promotion unit prices and reconcile the remainder in cents.
+  let cumulative = 0;
+  let allocated = 0;
+  const measuredLines = new Map<typeof lines[number], Map<number, CommerceItem>>();
+  for (const { line, remaining } of quantity.units) {
+    cumulative += remaining;
+    const target = afterOffers ? Math.round(couponDiscount * (cumulative / afterOffers)) : 0;
+    const net = remaining - (target - allocated);
+    allocated = target;
+    const prices = measuredLines.get(line) ?? new Map<number, CommerceItem>();
+    measuredLines.set(line, prices);
+    const group = prices.get(net);
+    if (group) group.quantity++;
+    else prices.set(net, {
+      productId: line.product.id,
+      name: line.product.name,
+      category: line.product.category?.name ?? '',
+      ...(line.variantId ? { variantId: line.variantId, variant: line.variant ?? '' } : {}),
+      quantity: 1,
+      price: net / 100,
+      discount: (line.regular - net) / 100,
+    });
+  }
+  const measurement = {
+    items: [...measuredLines.values()].flatMap((prices) => [...prices.values()]),
+    value: (afterOffers - couponDiscount) / 100,
+    shipping: deliveryFee,
+    codFee,
+    total: (afterOffers - couponDiscount) / 100 + deliveryFee + codFee,
+    ...(coupon ? { coupon: coupon.coupon.id } : {}),
+  };
 
   return {
-    stock, coupon,
+    stock, coupon, measurement,
     itemNames: lines.map((line) => line.product.name),
     items: lines.map((line) => ({
       productId: line.product.id, quantity: line.quantity, price: line.amount / 100,

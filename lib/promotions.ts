@@ -64,7 +64,7 @@ export type PricingLine = {
   campaign?: Promotion;
 };
 
-export function quantityOffers(lines: PricingLine[], offers: Promotion[]) {
+export function quantityOffers<Line extends PricingLine>(lines: Line[], offers: Promotion[]) {
   const units = lines.flatMap((line) => Array.from({ length: line.quantity }, () => ({ line, remaining: line.amount })));
   function evaluate(offer: Promotion) {
     const settings = quantitySettings(offer);
@@ -145,6 +145,7 @@ export function quantityOffers(lines: PricingLine[], offers: Promotion[]) {
   }
   return {
     applied,
+    units,
     progress: ranked.filter(({ result }) => result.additional > 0).map(({ offer, result }) => ({
       id: offer.id, name: offer.name, message: offerMessage(offer), additional: result.additional,
     })),

@@ -70,7 +70,7 @@ export default function OrderDetailsPage() {
       const response = await fetch(`/api/orders/${id}`, { cache: 'no-store' });
       const data = await response.json();
       if (response.status === 401) {
-        router.replace('/admin/login');
+        router.replace('/admin/login?next=' + encodeURIComponent('/admin/orders/' + id));
         return;
       }
       if (!response.ok) throw new Error(data.error || 'Could not load order.');

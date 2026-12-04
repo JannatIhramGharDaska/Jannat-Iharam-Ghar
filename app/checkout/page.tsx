@@ -5,6 +5,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useCart } from '@/lib/cart-context';
 import { useCheckoutQuote } from '@/lib/use-checkout-quote';
 import CheckoutSummary from '@/components/CheckoutSummary';
+import { useCommerceView } from '@/lib/use-storefront-tracking';
+import { trackCommerce, trackPurchase } from '@/lib/storefront-tracking';
+import { paymentType } from '@/lib/commerce-measurement';
 import { formatWhatsAppMessage } from '@/lib/whatsapp';
 import { CheckCircle2, Copy, Check, Upload, Image as ImageIcon } from 'lucide-react';
 
@@ -20,12 +23,14 @@ export default function CheckoutPage() {
   } = useCart();
 
   const [isBuyNow, setIsBuyNow] = useState(false);
+  const [checkoutModeReady, setCheckoutModeReady] = useState(false);
   const [couponInput, setCouponInput] = useState('');
   const [couponCode, setCouponCode] = useState('');
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setIsBuyNow(params.get('buyNow') === '1');
+    setCheckoutModeReady(true);
   }, []);
 
   const checkoutItems = isBuyNow
@@ -44,6 +49,7 @@ export default function CheckoutPage() {
   const [orderError, setOrderError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
+  const trackedPayment = useRef('');
   const attempt = useRef<CheckoutAttempt | null>(null);
   const [hasAttempt, setHasAttempt] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<any>(null);
@@ -71,6 +77,7 @@ export default function CheckoutPage() {
 
   const isOnlinePayment = formData.paymentMethod !== 'Cash on Delivery (COD)';
   const { quote, error: quoteError, refresh: refreshQuote } = useCheckoutQuote(checkoutItems, couponCode, !isOnlinePayment);
+  useCommerceView('checkout', checkoutModeReady && !completedOrder ? quote?.measurement : undefined);
 
   const handleCopyAccount = async (accountNumber: string, accountName: string) => {
     try {
@@ -181,6 +188,11 @@ export default function CheckoutPage() {
       attempt.current = submission;
       setHasAttempt(true);
       try { sessionStorage.setItem(checkoutAttemptStorageKey, JSON.stringify(submission)); } catch { /* In-memory retry remains available. */ }
+      const payment = paymentType(formData.paymentMethod);
+      if (quote?.measurement && trackedPayment.current !== submission.id) {
+        trackCommerce('payment', quote.measurement, payment);
+        trackedPayment.current = submission.id;
+      }
 
       const response = await fetch('/api/orders', {
         method: 'POST',
@@ -206,6 +218,10 @@ export default function CheckoutPage() {
       };
 
       setCompletedOrder(confirmed);
+      if (result.pricingBreakdown?.measurement) {
+        if (trackedPayment.current !== submission.id) trackCommerce('payment', result.pricingBreakdown.measurement, payment);
+        trackPurchase(result.orderNumber, result.pricingBreakdown.measurement, result.paymentType ?? payment);
+      }
       attempt.current = null;
       setHasAttempt(false);
       try { sessionStorage.removeItem(checkoutAttemptStorageKey); } catch { /* Storage may be unavailable. */ }

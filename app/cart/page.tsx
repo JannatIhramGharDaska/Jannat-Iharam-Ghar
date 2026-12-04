@@ -16,6 +16,8 @@ import {
 import { useCart } from '@/lib/cart-context';
 import { useCheckoutQuote } from '@/lib/use-checkout-quote';
 import CheckoutSummary from '@/components/CheckoutSummary';
+import { trackCommerce } from '@/lib/storefront-tracking';
+import { useCommerceView } from '@/lib/use-storefront-tracking';
 
 export default function CartPage() {
   const {
@@ -24,6 +26,20 @@ export default function CartPage() {
     updateQuantity,
   } = useCart();
   const { quote, error, refresh } = useCheckoutQuote(cart);
+  useCommerceView('cart', quote?.measurement);
+
+  function measureChange(index: number, quantity: number, event: 'add' | 'remove') {
+    const item = cart[index];
+    const quoted = quote?.measurement?.items.find((line) =>
+      line.productId === item.productId &&
+      (item.variantId ? line.variantId === item.variantId : line.variant === item.variant));
+    const price = quote?.unitPrices[index] ?? item.price;
+    const discount = quoted ? Math.max(0, Math.round((quoted.price + (quoted.discount ?? 0) - price) * 100) / 100) : undefined;
+    trackCommerce(event, {
+      items: [{ ...item, category: quoted?.category ?? item.category, variantId: quoted?.variantId ?? item.variantId, price, quantity, discount }],
+      value: Math.round(price * quantity * 100) / 100,
+    });
+  }
 
   if (cart.length === 0) {
     return (
@@ -121,7 +137,7 @@ export default function CartPage() {
                   {/* Remove */}
                   <button
                     type="button"
-                    onClick={() => removeFromCart(item.id)}
+                    onClick={() => { removeFromCart(item.id); measureChange(index, item.quantity, 'remove'); }}
                     aria-label={`Remove ${item.name}`}
                     title="Remove product"
                     className="shrink-0 rounded-lg border border-[#6D3535]/50 bg-[#2B1717] p-2.5 text-[#FF9999] hover:bg-[#4A2020] transition-colors"
@@ -141,7 +157,10 @@ export default function CartPage() {
                       <button
                         type="button"
                         aria-label={`Decrease quantity of ${item.name}`}
-                        onClick={() => updateQuantity(item.id, -1)}
+                        onClick={() => {
+                          updateQuantity(item.id, -1);
+                          if (item.quantity > 1) measureChange(index, 1, 'remove');
+                        }}
                         className="p-2.5 text-[#FFD76A] hover:bg-[#302514] transition-colors"
                       >
                         <Minus className="w-3.5 h-3.5" />
@@ -154,7 +173,7 @@ export default function CartPage() {
                       <button
                         type="button"
                         aria-label={`Increase quantity of ${item.name}`}
-                        onClick={() => updateQuantity(item.id, 1)}
+                        onClick={() => { updateQuantity(item.id, 1); measureChange(index, 1, 'add'); }}
                         className="p-2.5 text-[#FFD76A] hover:bg-[#302514] transition-colors"
                       >
                         <Plus className="w-3.5 h-3.5" />

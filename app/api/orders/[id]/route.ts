@@ -1,14 +1,14 @@
 
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isAdmin } from '@/lib/auth';
+import { currentAdmin } from '@/lib/auth';
 import { readVariantColor } from '@/lib/variant-options';
 
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isAdmin())) {
+  if (!(await currentAdmin())) {
     return NextResponse.json(
       { error: 'Unauthorized' },
       { status: 401 }
@@ -91,7 +91,7 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await isAdmin())) {
+  if (!(await currentAdmin())) {
     return NextResponse.json(
       { error: 'Unauthorized' },
       { status: 401 }

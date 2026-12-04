@@ -1,5 +1,5 @@
 
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin } from '@/lib/auth';
 import { priceCheckout } from '@/lib/checkout-pricing';
@@ -7,6 +7,9 @@ import { CheckoutError, checkoutErrorResponse, readCheckoutJson } from '@/lib/ch
 import { reserveCheckoutStock } from '@/lib/checkout-stock';
 import type { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
+import { processOrderPush, pushConfig } from '@/lib/admin-push';
+import { metaPurchaseRequest, sendMetaPurchase } from '@/lib/meta-conversions';
+import { paymentType } from '@/lib/commerce-measurement';
 
 const receiptInclude = { items: { include: { product: true } } } satisfies Prisma.OrderInclude;
 // Neon probes exceeded five seconds in the transaction and two seconds on reacquisition after an expiry.
@@ -19,6 +22,7 @@ function orderResponse(order: Prisma.OrderGetPayload<{ include: typeof receiptIn
     total: order.total,
     discount: order.discount,
     pricingBreakdown: order.pricingBreakdown,
+    paymentType: paymentType(order.paymentMethod),
     items: order.items.map((item) => ({
       name: item.product.name, variant: item.variant || undefined, quantity: item.quantity, price: item.price,
     })),
@@ -143,8 +147,9 @@ export async function POST(req: Request) {
     }
 
     const orderNumber = 'JIG-' + randomUUID().slice(0, 12).toUpperCase();
-    const receipt = await prisma.$transaction(async (tx) => {
-      const { stock, coupon, items, itemNames, summary } = await priceCheckout(
+    const notificationsEnabled = !!pushConfig();
+    const { id: committedOrderId, measurement, ...receipt } = await prisma.$transaction(async (tx) => {
+      const { stock, coupon, items, itemNames, summary, measurement } = await priceCheckout(
         tx, b.items, couponCode, isCOD,
       );
       if (b.expectedTotal !== undefined && b.expectedTotal !== summary.total) {
@@ -158,6 +163,7 @@ export async function POST(req: Request) {
         if (updated.count !== 1) throw new CheckoutError('Coupon is no longer available.');
       }
       await reserveCheckoutStock(tx, stock);
+      const pushQueuedAt = new Date();
 
       const order = await tx.order.create({
         data: {
@@ -178,20 +184,50 @@ export async function POST(req: Request) {
           couponCode: summary.couponCode,
           couponId: coupon?.coupon.id ?? null,
           total: summary.total,
-          pricingBreakdown: summary,
+          pricingBreakdown: { ...summary, measurement },
           items: {
             create: items,
           },
+          ...(notificationsEnabled ? { pushJob: { create: { createdAt: pushQueuedAt, nextAttempt: pushQueuedAt } } } : {}),
         },
-        select: { orderNumber: true, total: true, discount: true, pricingBreakdown: true },
+        select: { id: true, orderNumber: true, total: true, discount: true, pricingBreakdown: true },
       });
       return {
         ...order,
+        measurement,
         items: items.map((item, index) => ({ name: itemNames[index], variant: item.variant || undefined, quantity: item.quantity, price: item.price })),
       };
     }, checkoutTransactionOptions);
 
-    return NextResponse.json({ ...receipt, success: true }, { status: 201 });
+    if (notificationsEnabled) {
+      try {
+        after(async () => {
+          try {
+            await processOrderPush(committedOrderId);
+          } catch {
+            console.warn('Order push dispatch interrupted; queued for recovery.');
+          }
+        });
+      } catch {
+        console.warn('Order push dispatch unavailable; queued for recovery.');
+      }
+    }
+    try {
+      const meta = metaPurchaseRequest(req);
+      if (meta) {
+        const eventTime = Math.floor(Date.now() / 1000);
+        after(async () => {
+          try {
+            await sendMetaPurchase(meta, receipt.orderNumber, measurement, paymentType(paymentMethod), eventTime);
+          } catch {
+            console.warn('Meta purchase delivery failed.');
+          }
+        });
+      }
+    } catch {
+      console.warn('Meta purchase delivery could not be scheduled.');
+    }
+    return NextResponse.json({ ...receipt, paymentType: paymentType(paymentMethod), success: true }, { status: 201 });
   } catch (e) {
     if (!(e instanceof CheckoutError)) console.error('Checkout order failed:', e);
     if (orderId) {
