@@ -7,6 +7,9 @@ on:
         description: Full approved commit SHA for the selected ref
         required: true
         type: string
+      prior_backup_run_id:
+        description: Optional completed release-branch backup run from this exact SHA (within 60 minutes)
+        type: string
       request_migration:
         description: Request separately reviewed Web Push migration after backup and restore
         type: boolean
@@ -21,7 +24,7 @@ concurrency:
 
 jobs:
   backup:
-    if: github.run_attempt == 1 && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/storefront-production-release' && !inputs.request_migration))
+    if: "!inputs.prior_backup_run_id && github.run_attempt == 1 && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/storefront-production-release' && !inputs.request_migration))"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production-backup
@@ -49,18 +52,23 @@ jobs:
           RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
           BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
         run: python3 ops/commerce-release-ci.py backup
-      - name: Retain encrypted archive only
+      - name: Retain encrypted archive and verification evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: commerce-encrypted-backup-${{ github.run_id }}
-          path: ${{ runner.temp }}/commerce-encrypted/commerce.dump.age
+          path: |
+            ${{ runner.temp }}/commerce-encrypted/commerce.dump.age
+            ${{ runner.temp }}/commerce-encrypted/verified-backup.json
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
   migrate:
     needs: backup
-    if: inputs.request_migration && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: >-
+      always() && !cancelled() && inputs.request_migration && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      (needs.backup.result == 'success' || (inputs.prior_backup_run_id != '' && needs.backup.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: production-migration
@@ -83,10 +91,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - if: "!inputs.prior_backup_run_id"
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: commerce-encrypted-backup-${{ github.run_id }}
           path: ${{ runner.temp }}/commerce-encrypted
+      - name: Validate prior backup run ID
+        if: inputs.prior_backup_run_id
+        env:
+          PRIOR_BACKUP_RUN_ID: ${{ inputs.prior_backup_run_id }}
+        run: '[[ "$PRIOR_BACKUP_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]'
+      - name: Download the completed release-branch backup artifact
+        if: inputs.prior_backup_run_id
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: commerce-encrypted-backup-${{ inputs.prior_backup_run_id }}
+          path: ${{ runner.temp }}/commerce-encrypted
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.prior_backup_run_id }}
       - run: bash ops/install-release-clients.sh
       - name: Install locked Prisma dependencies without lifecycle scripts
         run: |
@@ -98,6 +120,8 @@ jobs:
           PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
           PRODUCTION_DB_NAME: ${{ vars.PRODUCTION_DB_NAME }}
           APPROVED_RELEASE_SHA: ${{ inputs.release_sha }}
+          PRIOR_BACKUP_RUN_ID: ${{ inputs.prior_backup_run_id }}
+          BACKUP_REVIEW_TOKEN: ${{ github.token }}
           VERIFIED_RECEIPT: ${{ needs.backup.outputs.receipt }}
           VERIFIED_ARCHIVE_SHA256: ${{ needs.backup.outputs.archive_sha256 }}
         run: python3 ops/commerce-release-ci.py migrate

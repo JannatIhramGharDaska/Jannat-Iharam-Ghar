@@ -8,8 +8,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENTS = Path("/usr/lib/postgresql/18/bin")
@@ -78,7 +80,8 @@ class Database:
         self.env = {
             key: value for key, value in os.environ.items()
             if not key.startswith("PG")
-            and key not in {"PRODUCTION_DATABASE_URL", "RESTORE_DATABASE_URL", "DATABASE_URL", "DIRECT_URL"}
+            and key not in {"PRODUCTION_DATABASE_URL", "RESTORE_DATABASE_URL", "DATABASE_URL", "DIRECT_URL",
+                            "BACKUP_REVIEW_TOKEN"}
         }
         self.env.update(
             PGHOST=expected_host, PGPORT="5432", PGDATABASE=expected_db, PGUSER=role,
@@ -245,9 +248,9 @@ def checksum(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def receipt_value(production, fingerprint, writes):
+def receipt_value(production, fingerprint, writes, run_id):
     return hashlib.sha256(json.dumps(
-        [RELEASE, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+        [RELEASE, os.environ["GITHUB_SHA"], run_id,
          production.host, production.database, fingerprint, writes],
         separators=(",", ":"),
     ).encode()).hexdigest()
@@ -270,6 +273,26 @@ def restore_database(production):
             and RESTORE_DATABASE not in PROTECTED_RESTORE_DATABASES,
             "Recovery must use a separate Neon endpoint and the dedicated Web Push restore database.")
     return Database("RESTORE_DATABASE_URL", recovery_host, RESTORE_DATABASE)
+
+
+def compare_restored_schema(production):
+    restore = restore_database(production)
+    for database in (production, restore):
+        database.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+    production.check_identity()
+    restore.check_identity(allow_newer=True)
+
+    def schema(database):
+        dump = database.client("pg_dump", [
+            "-w", "--schema-only", "--no-owner", "--no-privileges", "--lock-wait-timeout=5s",
+        ], "Read-only schema dump", timeout=120)
+        return [
+            line for line in dump.splitlines()
+            if not re.fullmatch(r"\\(?:un)?restrict [A-Za-z0-9]+", line)
+            and not line.startswith(("-- Dumped from database version ", "-- Dumped by pg_dump version "))
+        ]
+
+    require(schema(production) == schema(restore), "Production and restored schema definitions differ.")
 
 
 def backup(production):
@@ -327,22 +350,90 @@ def backup(production):
         restore.check_history()
         require(restore.fingerprint() == fingerprint, "Restored data fingerprint differs from the backup source.")
 
+    compare_restored_schema(production)
+
+    run_id = os.environ["GITHUB_RUN_ID"]
+    archive_hash = checksum(encrypted)
+    receipt = receipt_value(production, fingerprint, writes, run_id)
+    evidence = {
+        "run_id": run_id,
+        "sha": os.environ["GITHUB_SHA"],
+        "verified_at": int(time.time()),
+        "archive_sha256": archive_hash,
+        "receipt": receipt,
+        "restore_verified": True,
+        "restore_host": restore.host,
+        "restore_database": restore.database,
+    }
+    encrypted.with_name("verified-backup.json").write_text(json.dumps(evidence), encoding="utf-8")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write(f"receipt={receipt_value(production, fingerprint, writes)}\n")
-        output.write(f"archive_sha256={checksum(encrypted)}\n")
+        output.write(f"receipt={receipt}\n")
+        output.write(f"archive_sha256={archive_hash}\n")
     print("Production identity and PostgreSQL 18 verified. Backup restored and checked on the isolated database.")
 
 
+def prior_backup(run_id, production):
+    require(re.fullmatch(r"[1-9][0-9]{0,19}", run_id), "Invalid backup run ID.")
+    api = os.environ["GITHUB_API_URL"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+
+    def lookup(endpoint):
+        request = Request(f"{api}/repos/{repository}/actions/{endpoint}", headers={
+            "Authorization": "Bearer " + os.environ["BACKUP_REVIEW_TOKEN"],
+            "Accept": "application/vnd.github+json",
+        })
+        with urlopen(request, timeout=15) as response:
+            return json.load(response)
+
+    run = lookup(f"runs/{run_id}")
+    sha = os.environ["GITHUB_SHA"]
+    require(
+        str(run.get("id")) == run_id and run.get("head_sha") == sha
+        and run.get("head_branch") == "storefront-production-release"
+        and run.get("path") == ".github/workflows/production-commerce.yml"
+        and run.get("event") == "workflow_dispatch" and run.get("run_attempt") == 1
+        and run.get("conclusion") == "success"
+        and run.get("head_repository", {}).get("full_name") == repository,
+        "Prior backup must be a successful first-attempt release-branch run of this exact SHA.",
+    )
+    jobs = lookup(f"runs/{run_id}/attempts/1/jobs")["jobs"]
+    require(any(job["name"] == "backup" and job["conclusion"] == "success" for job in jobs)
+            and any(job["name"] == "migrate" and job["conclusion"] == "skipped" for job in jobs),
+            "Prior run did not complete backup-only verification.")
+    evidence_path = archive_path().with_name("verified-backup.json")
+    require(evidence_path.is_file(), "Prior backup lacks retained restore verification evidence.")
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    created = datetime.fromisoformat(run["created_at"]).astimezone(timezone.utc).timestamp()
+    updated = datetime.fromisoformat(run["updated_at"]).astimezone(timezone.utc).timestamp()
+    now = time.time()
+    verified = evidence.get("verified_at")
+    recovery_host = evidence.get("restore_host", "")
+    require(evidence.get("run_id") == run_id and evidence.get("sha") == sha
+            and evidence.get("restore_verified") is True and type(verified) is int
+            and evidence.get("restore_database") == RESTORE_DATABASE
+            and re.fullmatch(NEON_HOST, recovery_host) and "-pooler." not in recovery_host
+            and recovery_host != production.host and production.database != RESTORE_DATABASE
+            and 0 <= now - created <= 3600 and int(created) <= verified <= int(updated)
+            and 0 <= now - verified <= 3600,
+            "Prior backup evidence is stale or does not match the approved run.")
+    return evidence.get("archive_sha256", ""), evidence.get("receipt", "")
+
+
 def migrate(production):
-    expected_hash = os.environ.get("VERIFIED_ARCHIVE_SHA256", "")
-    receipt = os.environ.get("VERIFIED_RECEIPT", "")
+    prior_run = os.environ.get("PRIOR_BACKUP_RUN_ID", "")
+    if prior_run:
+        expected_hash, receipt = prior_backup(prior_run, production)
+    else:
+        expected_hash = os.environ.get("VERIFIED_ARCHIVE_SHA256", "")
+        receipt = os.environ.get("VERIFIED_RECEIPT", "")
     require(re.fullmatch(DIGEST, expected_hash) and re.fullmatch(DIGEST, receipt), "Missing verified backup receipt.")
     require(archive_path().is_file() and checksum(archive_path()) == expected_hash, "Encrypted backup is missing or its digest differs.")
 
     production.check_identity()
     production.check_history()
     production.check_quiet()
-    require(receipt_value(production, production.fingerprint(), production.writes()) == receipt,
+    require(receipt_value(production, production.fingerprint(), production.writes(),
+                          prior_run or os.environ["GITHUB_RUN_ID"]) == receipt,
             "Production state changed after the backup. Do not migrate.")
     require(production.sql(
         """SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid=l.relation

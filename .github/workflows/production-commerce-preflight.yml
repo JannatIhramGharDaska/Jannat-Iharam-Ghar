@@ -7,6 +7,10 @@ on:
         description: Full approved commit SHA for the selected ref
         required: true
         type: string
+      restored_schema_only:
+        description: Compare production and the restored Web Push database without writes
+        type: boolean
+        default: false
       migration_history_only:
         description: Inspect only production migration history
         type: boolean
@@ -49,10 +53,11 @@ jobs:
       - name: Test release SHA validation
         run: python3 -m doctest ops/commerce-release-ci.py
       - run: bash ops/install-release-clients.sh
-      - if: "!inputs.migration_history_only && !inputs.runtime_permissions_only"
+      - if: "!inputs.restored_schema_only && !inputs.migration_history_only && !inputs.runtime_permissions_only"
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify the production login and recovery target
         env:
+          RESTORED_SCHEMA_ONLY: ${{ inputs.restored_schema_only }}
           MIGRATION_HISTORY_ONLY: ${{ inputs.migration_history_only }}
           SCHEMA_ONLY: ${{ inputs.schema_only }}
           POST_MIGRATION_ONLY: ${{ inputs.post_migration_only }}
@@ -141,6 +146,14 @@ jobs:
                             file=sys.stderr, flush=True)
                   raise
               print("Production direct login and PostgreSQL identity verified.", flush=True)
+
+              if os.environ["RESTORED_SCHEMA_ONLY"] == "true":
+                  require(all(os.environ[name] != "true" for name in (
+                      "MIGRATION_HISTORY_ONLY", "SCHEMA_ONLY", "POST_MIGRATION_ONLY", "RUNTIME_PERMISSIONS_ONLY",
+                  )), "Select only the restored schema comparison mode.")
+                  release["compare_restored_schema"](production)
+                  print("Production and restored schema definitions match.", flush=True)
+                  sys.exit(0)
 
               full_preflight = not any(os.environ[name] == "true" for name in (
                   "MIGRATION_HISTORY_ONLY", "SCHEMA_ONLY", "POST_MIGRATION_ONLY", "RUNTIME_PERMISSIONS_ONLY",
