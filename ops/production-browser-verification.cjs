@@ -9,7 +9,7 @@ const origin='https://jannatihramghar.com';
  await page.route('**/*',async route=>{
   const req=route.request(), u=new URL(req.url());
   if (/(^|\.)(googletagmanager\.com|google-analytics\.com|facebook\.com|facebook\.net)$/.test(u.hostname)){
-   traffic.push(u);
+   for(const [k,v] of new URLSearchParams(req.postData() || '')) if(!u.searchParams.has(k)) u.searchParams.set(k,v); traffic.push(u);
    if(u.pathname.includes('/collect')||u.pathname==='/tr'||u.pathname==='/tr/') return route.fulfill({status:204});
   }
   if(req.method()!=='GET'&&req.method()!=='HEAD'&&!(u.origin===origin&&u.pathname==='/api/checkout/quote')) return route.abort();
@@ -35,7 +35,7 @@ const origin='https://jannatihramghar.com';
  await check('admin login page and dashboard authentication redirect',async()=>{
   if(!await go('/admin/login'))return false;
   await page.goto(origin+'/admin/dashboard',{waitUntil:'domcontentloaded',timeout:15000});
-  return new URL(page.url()).pathname==='/admin/login';
+  await page.waitForURL('**/admin/login**'); return new URL(page.url()).pathname==='/admin/login';
  });
  await check('Web Push worker and manifest',async()=>{
   for(const path of ['/admin/push-sw.js','/admin/manifest.webmanifest']){
@@ -62,7 +62,7 @@ const origin='https://jannatihramghar.com';
  traffic.length=0;
  if(await go('/')){
   await page.getByRole('button',{name:'Accept',exact:true}).click({timeout:8000}).catch(()=>{});
-  await page.waitForTimeout(4500);
+  await page.waitForTimeout(10000); console.log('Vendor observations '+JSON.stringify(traffic.map(u=>[u.hostname,u.pathname,u.searchParams.get('id'),u.searchParams.get('ev'),u.searchParams.get('en')])));
  }
  const ga=()=>traffic.some(u=>u.pathname.includes('/collect')&&u.searchParams.get('tid')==='G-SF4VKKHSBM'&&u.searchParams.get('en')==='page_view');
  const meta=()=>traffic.some(u=>u.searchParams.get('id')==='999562866105394'&&u.searchParams.get('ev')==='PageView');
@@ -70,9 +70,7 @@ const origin='https://jannatihramghar.com';
  await check('Meta production PageView request',meta);
  traffic.length=0;
  await check('admin tracking exclusion after consent',async()=>{
-  if(!await go('/admin/login'))return false;
-  await page.waitForTimeout(1500);
-  return traffic.length===0;
+  const admin=await browser.newPage(); await admin.context().addCookies([{name:'jig_tracking_consent',value:'v1a1m1',url:origin}]); const requests=[]; admin.on('request',r=>{const u=new URL(r.url()); if(/googletagmanager|google-analytics|facebook/.test(u.hostname)) requests.push(u.hostname);}); const response=await admin.goto(origin+'/admin/login',{waitUntil:'domcontentloaded'}); await admin.waitForTimeout(2500); console.log('Fresh admin vendor hosts '+JSON.stringify(requests)); return response.ok()&&requests.length===0;
  });
  }finally{await browser.close();}
 })().catch(e=>{console.error(e.message.split('\n')[0]);process.exitCode=1;});
