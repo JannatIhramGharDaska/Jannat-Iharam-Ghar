@@ -1,342 +1,38 @@
-name: Production commerce read-only preflight
+name: Netlify public access preflight
 
 on:
   workflow_dispatch:
     inputs:
-      release_sha:
-        description: Full approved commit SHA for the selected ref
-        required: true
+      mode:
+        description: Use baseline while the site is online
+        type: choice
+        options:
+          - baseline
+          - require_blocked
+        default: baseline
+      extra_hosts:
+        description: Space-separated Netlify aliases and deploy permalink hostnames
         type: string
-      restored_schema_only:
-        description: Compare production and the restored Web Push database without writes
-        type: boolean
-        default: false
-      migration_history_only:
-        description: Inspect only production migration history
-        type: boolean
-        default: false
-      schema_only:
-        description: Compare production schema with the pre-Web Push Prisma schema
-        type: boolean
-        default: false
-      post_migration_only:
-        description: Verify the applied Web Push migration and existing variant guard without writes
-        type: boolean
-        default: false
-      runtime_permissions_only:
-        description: Verify effective commerce application database privileges without writes
+      inventory_confirmed:
+        description: The full Netlify domain and deploy inventory is included
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: production-commerce-database
-  cancel-in-progress: false
-
 jobs:
-  verify:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/storefront-production-release'
+  verify-public-access:
+    if: github.ref == 'refs/heads/ops/netlify-access-preflight'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: production-backup
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Verify approved commit SHA
+      - name: Probe the Netlify domains and deploy permalinks
         env:
-          APPROVED_RELEASE_SHA: ${{ inputs.release_sha }}
-        run: test "$APPROVED_RELEASE_SHA" = "$GITHUB_SHA" && test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Test release SHA validation
-        run: python3 -m doctest ops/commerce-release-ci.py
-      - run: bash ops/install-release-clients.sh
-      - if: "!inputs.restored_schema_only && !inputs.migration_history_only && !inputs.runtime_permissions_only"
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Verify the production login and recovery target
-        env:
-          RESTORED_SCHEMA_ONLY: ${{ inputs.restored_schema_only }}
-          MIGRATION_HISTORY_ONLY: ${{ inputs.migration_history_only }}
-          SCHEMA_ONLY: ${{ inputs.schema_only }}
-          POST_MIGRATION_ONLY: ${{ inputs.post_migration_only }}
-          RUNTIME_PERMISSIONS_ONLY: ${{ inputs.runtime_permissions_only }}
-          APPROVED_RELEASE_SHA: ${{ inputs.release_sha }}
-          PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
-          RESTORE_DATABASE_URL: ${{ secrets.WEB_PUSH_RESTORE_DATABASE_URL }}
-          PRODUCTION_DB_HOST: ${{ vars.PRODUCTION_DB_HOST }}
-          PRODUCTION_DB_NAME: ${{ vars.PRODUCTION_DB_NAME }}
-          RESTORE_DB_HOST: ${{ vars.RESTORE_DB_HOST }}
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          import re
-          import runpy
-          import subprocess
-          import sys
-          import tempfile
-          import time
-          from pathlib import Path
-
-          release = runpy.run_path("ops/commerce-release-ci.py")
-          Database = release["Database"]
-          require = release["require"]
-          failures = []
-
-          def check(label, verify):
-              try:
-                  verify()
-                  print(f"{label} passed.", flush=True)
-              except release["ReleaseError"] as error:
-                  failures.append(label)
-                  print(f"{label} failed: {error}", file=sys.stderr, flush=True)
-              except Exception:
-                  failures.append(label)
-                  print(f"{label} failed with an unexpected error.", file=sys.stderr, flush=True)
-
-          def compare_schema(production, schema):
-              env = dict(os.environ, DATABASE_URL=production.prisma_url, DIRECT_URL=production.prisma_url)
-              result = subprocess.run(
-                  ["node", "node_modules/prisma/build/index.js", "migrate", "diff",
-                   "--from-schema-datasource", str(schema), "--to-schema-datamodel", str(schema),
-                   "--exit-code"],
-                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
-              )
-              require(result.returncode != 2, "Production schema differs from the selected Prisma schema.")
-              require(result.returncode == 0, "Prisma schema comparison failed.")
-
-          try:
-              release["check_release"]()
-              production_host = os.environ["PRODUCTION_DB_HOST"]
-              production_name = os.environ["PRODUCTION_DB_NAME"]
-              recovery_host = os.environ.get("RESTORE_DB_HOST", "")
-              require(production_host != recovery_host, "Recovery must use a separate endpoint.")
-              require(production_name == "neondb", "Unexpected production database name.")
-              production = Database("PRODUCTION_DATABASE_URL", production_host, production_name)
-              require(production.role == "neondb_owner", "Unexpected production operator role.")
-              production.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
-
-              try:
-                  production.check_identity()
-              except release["ReleaseError"]:
-                  # libpq diagnostics may contain sensitive details. Emit only a fixed category.
-                  probe = subprocess.run(
-                      [str(release["CLIENTS"] / "psql"), "-X", "-w", "-qAt",
-                       "-c", "SELECT current_user, current_database(), current_schema();"],
-                      env=production.env, capture_output=True, timeout=30,
-                  )
-                  diagnostic = probe.stderr.lower()
-                  if b"password authentication failed" in diagnostic or b"28p01" in diagnostic:
-                      print("Production connection diagnosis: password authentication failed.",
-                            file=sys.stderr, flush=True)
-                  elif b"timeout" in diagnostic or b"could not connect" in diagnostic:
-                      print("Production connection diagnosis: network connection failed or timed out.",
-                            file=sys.stderr, flush=True)
-                  elif b"certificate" in diagnostic or b"ssl" in diagnostic:
-                      print("Production connection diagnosis: TLS or certificate verification failed.",
-                            file=sys.stderr, flush=True)
-                  elif probe.returncode == 0:
-                      print("Production connection diagnosis: login reachable on the diagnostic attempt.",
-                            file=sys.stderr, flush=True)
-                  else:
-                      print("Production connection diagnosis: other PostgreSQL connection failure.",
-                            file=sys.stderr, flush=True)
-                  raise
-              print("Production direct login and PostgreSQL identity verified.", flush=True)
-
-              if os.environ["RESTORED_SCHEMA_ONLY"] == "true":
-                  require(all(os.environ[name] != "true" for name in (
-                      "MIGRATION_HISTORY_ONLY", "SCHEMA_ONLY", "POST_MIGRATION_ONLY", "RUNTIME_PERMISSIONS_ONLY",
-                  )), "Select only the restored schema comparison mode.")
-                  release["compare_restored_schema"](production)
-                  print("Production and restored schema definitions match.", flush=True)
-                  sys.exit(0)
-
-              full_preflight = not any(os.environ[name] == "true" for name in (
-                  "MIGRATION_HISTORY_ONLY", "SCHEMA_ONLY", "POST_MIGRATION_ONLY", "RUNTIME_PERMISSIONS_ONLY",
-              ))
-              if full_preflight or os.environ["RUNTIME_PERMISSIONS_ONLY"] == "true":
-                  require(production.sql("""
-                      SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
-                        AND has_schema_privilege(current_user, 'public', 'USAGE');
-                  """, "Runtime database and schema privileges") == "t",
-                          "Runtime role cannot connect to the database or use public.")
-                  rows = json.loads(production.sql("""
-                      WITH required(relation, operations) AS (
-                        VALUES ('Admin', 'SELECT'), ('Category', 'SELECT INSERT UPDATE DELETE'),
-                               ('Product', 'SELECT INSERT UPDATE DELETE'), ('Variant', 'SELECT INSERT UPDATE'),
-                               ('Order', 'SELECT INSERT UPDATE'), ('OrderItem', 'SELECT INSERT'),
-                               ('Review', 'SELECT INSERT UPDATE'), ('ReviewInvite', 'SELECT INSERT UPDATE'),
-                               ('MediaAsset', 'SELECT INSERT UPDATE DELETE'), ('SiteDesign', 'SELECT INSERT UPDATE'),
-                               ('Coupon', 'SELECT INSERT UPDATE'), ('Promotion', 'SELECT INSERT UPDATE')
-                        UNION ALL
-                        SELECT relation, 'SELECT INSERT UPDATE DELETE' FROM (VALUES
-                          ('AdminPushSubscription'), ('OrderPushJob'), ('OrderPushDelivery'), ('AdminPushRateLimit')
-                        ) AS push(relation)
-                        WHERE EXISTS (SELECT 1 FROM public."_prisma_migrations"
-                          WHERE migration_name='20261204000000_admin_web_push'
-                            AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
-                      )
-                      SELECT coalesce(json_agg(json_build_array(relation, operation)
-                        ORDER BY relation, operation), '[]'::json)
-                      FROM required CROSS JOIN LATERAL
-                        unnest(string_to_array(operations, ' ')) AS op(operation)
-                      WHERE has_table_privilege(current_user, to_regclass(format('public.%I', relation)),
-                        operation) IS NOT TRUE;
-                  """, "Runtime commerce table privileges"))
-                  require(not rows, "Missing runtime table privileges: " +
-                          ", ".join(f"{relation} {operation}" for relation, operation in rows))
-                  owner = production.sql("""
-                      SELECT pg_get_userbyid(datdba) = current_user
-                      FROM pg_database WHERE datname=current_database();
-                  """, "Production database owner check")
-                  print("Application role neondb_owner has the required privileges for the applied schema.",
-                        flush=True)
-                  print(f"Application role owns the production database: {'yes' if owner == 't' else 'no'}.",
-                        flush=True)
-                  if not full_preflight:
-                      sys.exit(0)
-
-              if os.environ["POST_MIGRATION_ONLY"] == "true":
-                  require(os.environ["SCHEMA_ONLY"] != "true", "Select one schema verification mode.")
-                  def applied_history():
-                      production.check_history(upgraded=True)
-                      print(f"Completed migration and checksum verified: {release['MIGRATION']}", flush=True)
-
-                  def variant_guard():
-                      rows = json.loads(production.sql("""
-                          SELECT coalesce(json_agg(json_build_array(t.tgname, t.tgtype, t.tgenabled)
-                            ORDER BY t.tgname), '[]'::json)
-                          FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
-                          JOIN pg_namespace n ON n.oid=p.pronamespace
-                          WHERE t.tgrelid=to_regclass('public."Variant"')
-                            AND NOT t.tgisinternal AND n.nspname='public'
-                            AND p.proname='block_legacy_variant_removal'
-                            AND p.prorettype='trigger'::regtype
-                            AND btrim(regexp_replace(p.prosrc, '[[:space:]]+', ' ', 'g')) =
-                              $guard$BEGIN RAISE EXCEPTION 'Variant removal is disabled during the commerce rollout. Archive the variant instead.' USING ERRCODE = '55000'; END;$guard$
-                            AND t.tgname IN ('block_variant_delete_during_rollout',
-                                            'block_variant_truncate_during_rollout');
-                      """, "Variant guard catalog check"))
-                      require([(name, kind) for name, kind, _ in rows] == [
-                          ("block_variant_delete_during_rollout", 11),
-                          ("block_variant_truncate_during_rollout", 34),
-                      ] and all(enabled in {"O", "A"} for _, _, enabled in rows),
-                          "Expected enabled BEFORE DELETE and BEFORE TRUNCATE guards were not found.")
-
-                  check("Post-migration history and checksum", applied_history)
-                  check("Variant guard definition and enabled triggers", variant_guard)
-                  check("Post-migration Prisma schema comparison",
-                        lambda: compare_schema(production, Path("prisma/schema.prisma")))
-                  check("Production session drain", production.check_quiet)
-                  overrides = production.get_timeout_overrides()
-                  print("Migration role database-specific timeout overrides present: "
-                        + (", ".join(sorted(overrides)) or "none"), flush=True)
-                  sys.exit(bool(failures))
-
-              if full_preflight or os.environ["SCHEMA_ONLY"] == "true":
-                  with tempfile.TemporaryDirectory() as temp:
-                      schema = Path(temp) / "schema.prisma"
-                      schema.write_bytes(subprocess.check_output(
-                          ["git", "show", f"{release['RELEASE']}:prisma/schema.prisma"], stderr=subprocess.DEVNULL,
-                      ))
-                      compare_schema(production, schema)
-                  print("Production matches the pre-Web Push Prisma schema.", flush=True)
-                  if not full_preflight:
-                      sys.exit(0)
-
-              def history():
-                  try:
-                      production.check_history()
-                  except release["ReleaseError"]:
-                      applied, incomplete = json.loads(production.sql(
-                          """SELECT json_build_array(
-                              coalesce(json_agg(json_build_array(migration_name, checksum))
-                                  FILTER (WHERE finished_at IS NOT NULL), '[]'::json),
-                              count(*) FILTER (WHERE finished_at IS NULL))
-                          FROM public."_prisma_migrations" WHERE rolled_back_at IS NULL;""",
-                          "Migration history summary",
-                      ))
-                      known = {path.name for path in Path("prisma/migrations").iterdir() if path.is_dir()}
-                      target = release["MIGRATION"]
-                      names = {name for name, _ in applied}
-                      missing = sorted(known - {target} - names)
-                      print(f"Expected prior migrations missing: {', '.join(missing) or 'none'}", flush=True)
-                      print(f"Release migration already applied: {target in names}", flush=True)
-                      unknown = [(name, checksum) for name, checksum in applied if name not in known]
-                      print(f"Applied migrations unknown to this checkout: {len(unknown)}", flush=True)
-                      for name, checksum in unknown:
-                          require(re.fullmatch(r"[A-Za-z0-9_-]{1,200}", name or "") and
-                                  re.fullmatch(r"[0-9a-f]{64}", checksum or ""),
-                                  "Unknown migration metadata has an unexpected format.")
-                          print(f"Unknown completed migration: {name} sha256={checksum}", flush=True)
-                      print(f"Unfinished migration records: {incomplete}", flush=True)
-                      raise
-
-              def quiescence():
-                  production.check_quiet()
-                  writes = production.writes()
-                  fingerprint = production.fingerprint()
-                  time.sleep(5)
-                  production.check_quiet()
-                  require(production.writes() == writes, "Production write counters changed.")
-                  require(production.fingerprint() == fingerprint, "Production fingerprint changed.")
-
-              def other_writers():
-                  count = production.sql("""
-                      WITH logins AS (
-                        SELECT oid, rolname FROM pg_roles
-                        WHERE rolcanlogin AND NOT rolsuper
-                          AND rolname NOT IN (current_user, 'neon_service')
-                          AND has_database_privilege(oid, current_database(), 'CONNECT')
-                      ), effective AS (
-                        SELECT logins.rolname, roles.oid, roles.rolcreaterole
-                        FROM logins CROSS JOIN pg_roles AS roles
-                        WHERE roles.oid = logins.oid OR pg_has_role(logins.oid, roles.oid, 'SET')
-                      )
-                      SELECT count(DISTINCT effective.rolname)
-                      FROM effective
-                      WHERE effective.rolcreaterole
-                         OR pg_has_role(effective.oid, current_user, 'USAGE')
-                         OR has_schema_privilege(effective.oid, 'public', 'CREATE')
-                         OR EXISTS (
-                           SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','f')
-                             AND (has_table_privilege(effective.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
-                                  OR has_any_column_privilege(effective.oid, c.oid, 'INSERT,UPDATE'))
-                         )
-                         OR EXISTS (
-                           SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                           WHERE n.nspname = 'public' AND p.prosecdef
-                             AND has_function_privilege(effective.oid, p.oid, 'EXECUTE')
-                         );
-                  """, "Other enabled writer role inventory")
-                  require(count == "0", f"Other enabled logins with a possible write path: {count}.")
-
-              def recovery_target():
-                  recovery = release["restore_database"](production)
-                  recovery.env["PGOPTIONS"] = "-c default_transaction_read_only=on"
-                  recovery.check_identity(allow_newer=True)
-                  require(recovery.sql(
-                      "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-                      "WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m','f');",
-                      "Recovery emptiness check",
-                  ) == "0", "Recovery target is not empty.")
-
-              check("Production migration history", history)
-              if os.environ["MIGRATION_HISTORY_ONLY"] != "true":
-                  check("Production session drain and sampled write checks", quiescence)
-                  check("Other enabled production writer role inventory", other_writers)
-                  check("Separate recovery database identity and empty public schema", recovery_target)
-              if failures:
-                  sys.exit(1)
-          except release["ReleaseError"] as error:
-              print(error, file=sys.stderr)
-              sys.exit(1)
-          except Exception:
-              print("Read-only preflight stopped at an unexpected error.", file=sys.stderr)
-              sys.exit(1)
-          PY
+          NETLIFY_ACCESS_MODE: ${{ inputs.mode }}
+          EXTRA_NETLIFY_HOSTS: ${{ inputs.extra_hosts }}
+          INVENTORY_CONFIRMED: ${{ inputs.inventory_confirmed }}
+        run: python3 ops/verify-netlify-access.py
